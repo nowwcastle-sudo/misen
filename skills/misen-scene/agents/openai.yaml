@@ -1,0 +1,6 @@
+interface:
+  display_name: "misen scene"
+  short_description: "Anima prompts, scene art QA, lettering and delivery files"
+  default_prompt: "Use $misen-scene to generate, check and deliver this scene art."
+policy:
+  allow_implicit_invocation: true

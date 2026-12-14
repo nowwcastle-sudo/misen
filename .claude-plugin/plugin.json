@@ -1,0 +1,24 @@
+{
+  "name": "misen",
+  "version": "1.0.0",
+  "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature.",
+  "author": {
+    "name": "misen contributors"
+  },
+  "homepage": "https://github.com/nowwcastle-sudo/misen",
+  "repository": "https://github.com/nowwcastle-sudo/misen",
+  "license": "MIT",
+  "keywords": [
+    "fiction",
+    "prose",
+    "scene",
+    "canon",
+    "gate",
+    "ledger"
+  ],
+  "skills": [
+    "./skills/misen-canon",
+    "./skills/misen-prose",
+    "./skills/misen-scene"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/rig_config.schema.json",
+  "title": "misen rig.json",
+  "description": "Ring 1 rig.json. Every key except schema is optional; omitted keys keep the Ring 0 default.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema"],
+  "properties": {
+    "schema": {"type": "string", "const": "misen_rig/1"},
+    "schema_version": {"type": "string"},
+    "comfy": {
+      "type": "object",
+      "properties": {
+        "instance_root": {"type": ["string", "null"]},
+        "models_root": {"type": ["string", "null"]},
+        "instance_models_root": {"type": ["string", "null"]},
+        "python": {"type": ["string", "null"]},
+        "api_url": {"type": ["string", "null"]}
+      }
+    },
+    "angelo": {
+      "type": "object",
+      "properties": {
+        "exe": {"type": ["string", "null"]},
+        "user_resources": {"type": ["string", "null"]},
+        "blender_fallback_exe": {"type": ["string", "null"]},
+        "blender_user_resources": {"type": ["string", "null"]}
+      }
+    },
+    "nlm": {"type": "object", "properties": {"exe": {"type": ["string", "null"]}}},
+    "python": {"type": "object", "properties": {"visual": {"type": ["string", "null"]}}},
+    "typeset": {"type": "object", "properties": {"font_paths": {"type": "object"}}},
+    "judge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runner": {"type": "string", "enum": ["claude", "codex", "cmd"]},
+        "model": {"type": ["string", "null"]},
+        "max_judge_calls_per_beat": {"type": "integer", "minimum": 1},
+        "max_rerolls_per_beat": {"type": "integer", "minimum": 1},
+        "command": {"type": ["array", "null"], "items": {"type": "string"}},
+        "timeout_sec": {"type": "integer", "minimum": 1},
+        "canary_max_age_hours": {"type": "number", "minimum": 0}
+      }
+    },
+    "golden_corpus_dir": {"type": ["string", "null"]},
+    "required_template_ids": {"type": "array", "items": {"type": "string"}}
+  }
+}

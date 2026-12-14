@@ -1,0 +1,50 @@
+{
+  "schema_version": "judge_rubric/1",
+  "kind": "visual",
+  "role": "visual-judge",
+  "verdict_rule": "Any blocker makes the verdict REJECT. PASS requires an empty blockers list.",
+  "blocker_categories": [
+    "POSTURE_ANATOMY",
+    "HAND_ANATOMY",
+    "CONTACT_PHYSICS",
+    "OBJECT_STRUCTURE",
+    "OUTFIT_DRIFT",
+    "CHARACTER_IDENTITY",
+    "SETTING_MISMATCH",
+    "STYLE_DEGRADATION",
+    "TYPOGRAPHY_OR_SAFEZONE",
+    "PLACEHOLDER_IMAGE"
+  ],
+  "category_definitions": {
+    "POSTURE_ANATOMY": "Unnatural pose or proportions; stiff limbs bent against anatomy; visible patch seams.",
+    "HAND_ANATOMY": "Wrong finger count, broken joints, fused or overlapping fingers. When the contract's hand policy is hidden, hidden hands are correct; a stray finger or a stump cut off mid-air is a blocker.",
+    "CONTACT_PHYSICS": "Hands or bodies that float instead of touching; objects passing through each other.",
+    "OBJECT_STRUCTURE": "Furniture, weapons, cups or railings with impossible structure.",
+    "OUTFIT_DRIFT": "Outfit parts, colours, materials or straps differ from the contract or canon anchor.",
+    "CHARACTER_IDENTITY": "Hair, eyes, face or build differ from the character the contract names.",
+    "SETTING_MISMATCH": "Place, time of day or set dressing contradicts the contract.",
+    "STYLE_DEGRADATION": "Mushy line art, broken hair strands, collapsed irises, style off the anchor.",
+    "TYPOGRAPHY_OR_SAFEZONE": "Fake letters, broken glyphs, text or detail inside a protected safe zone.",
+    "PLACEHOLDER_IMAGE": "Blank, flat or unfinished image."
+  },
+  "angles": [
+    {"id": "anatomy_and_contact", "focus": "Step 0 full-frame pose under gravity, then hands, contact physics and object structure."},
+    {"id": "identity_and_outfit", "focus": "Character identity and outfit against the sealed contract and any canon anchor."},
+    {"id": "composition_and_style", "focus": "Setting, composition, style integrity, stray text and the right-17% UI safe zone."}
+  ],
+  "checks": [
+    "Step 0: could a real body hold this pose under gravity (neck, shoulder line, collarbones, upper arm, elbow, forearm length, torso twist, weight support)?",
+    "Hands: finger count, joints and overlap at 1:1; honour the contract's hand policy.",
+    "Every contact point (hand on object, body on seat) actually touches.",
+    "Outfit and identity match the contract; compare each caliper crop with the full frame.",
+    "No letters, glyphs or watermark artefacts; no important detail under the right-17% UI mask.",
+    "Line art, hair strands and irises hold up at 1:1."
+  ],
+  "caliper_crops": {
+    "mobile_360.png": "The frame at 360px width as a phone shows it.",
+    "ui_right17.png": "The right-17% strip that app controls cover.",
+    "tile_r<row>c<col>.png": "Overlapping 2x2 tiles at native size for 1:1 inspection."
+  },
+  "minor_policy": "Small colour-temperature or fold differences that break no contract item are minors, not blockers.",
+  "location_format": "viewer-left or viewer-right (the viewer's side, never the character's) plus a region; name the crop file when a crop shows it."
+}

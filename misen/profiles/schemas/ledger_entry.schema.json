@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/ledger_entry.schema.json",
+  "title": "misen ledger entry",
+  "description": "One line of ledger.jsonl. entry_sha256 is SHA-256 over the canonical sorted-key JSON of every other field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "ts_utc", "event_type", "beat_id", "payload", "prev_entry_sha256", "entry_sha256"],
+  "properties": {
+    "seq": {"type": "integer", "minimum": 1},
+    "ts_utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
+    "event_type": {"type": "string", "enum": ["CONTRACT_SEALED", "SUBMISSION_FROZEN", "VERDICT_RECORDED", "JUDGE_FAILED", "CANARY_RECORDED"]},
+    "beat_id": {"type": ["string", "null"]},
+    "payload": {"type": "object"},
+    "prev_entry_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "entry_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

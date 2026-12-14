@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/scene_cards.schema.json",
+  "title": "scene_cards/1",
+  "description": "Scene-card ledger read by `misen prose cards`, `misen novel compile` and `misen crack compile-check` / `export-work-spec`. Structure only: the craft gates (conflict counts, four corners, stage continuity, tier thresholds) live in prose_lint and are not duplicated here.",
+  "type": "object",
+  "required": ["scenes"],
+  "properties": {
+    "schema": {"type": "string", "const": "scene_cards/1"},
+    "mode": {"type": "string", "enum": ["dual", "crack_compile", "novel"]},
+    "genre_profile": {"type": "string", "enum": ["thriller", "romance", "literary"]},
+    "premise": {"type": "string", "minLength": 1},
+    "controlling_idea": {
+      "type": ["object", "string"],
+      "properties": {
+        "value_shift": {"type": "string", "minLength": 1},
+        "because": {"type": "string", "minLength": 1},
+        "final_choice": {"type": "string", "minLength": 1}
+      }
+    },
+    "immutable_core_values": {"type": "array", "items": {"type": "string"}},
+    "mutable_arc_axes": {"type": "array", "items": {"type": "string"}},
+    "protagonist": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "aliases": {"type": "array", "items": {"type": "string"}},
+        "mode": {"type": "string"},
+        "weakness": {
+          "type": "object",
+          "properties": {"psych": {"type": "string"}, "moral": {"type": "string"}}
+        },
+        "need": {"type": "string"},
+        "desire": {"type": "string"},
+        "levers": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "cast": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {"id": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}}
+      }
+    },
+    "corners": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "name": {"type": "string"},
+          "role": {"type": "string"},
+          "value": {"type": "string"},
+          "attack_vector": {"type": "string", "enum": ["exploit", "tempt", "indict", "mirror"]},
+          "pressure_scenes": {"type": "array", "items": {"type": "string"}},
+          "plan": {"type": "string"},
+          "deadline": {"type": "string"}
+        }
+      }
+    },
+    "promises": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "type": {"type": "string"},
+          "opened": {"type": "string"},
+          "progress": {"type": "array", "items": {"type": "string"}},
+          "payoff": {"type": "string"},
+          "payoff_type": {"type": "string"}
+        }
+      }
+    },
+    "ledger_tokens": {"type": "array", "items": {"type": "string"}},
+    "chapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scene_ids"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "scene_ids": {"type": "array", "items": {"type": "string"}},
+          "char_budget": {"type": "integer", "minimum": 0},
+          "hook_reserve_chars": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "act": {"type": "string", "enum": ["기", "승", "전", "결"]},
+          "kind": {"type": "string"},
+          "scope": {"type": "string", "enum": ["shared", "crack_only", "novel_only"]},
+          "location_id": {"type": "string"},
+          "pov_anchor": {"type": "string"},
+          "props_used": {"type": "array", "items": {"type": "string"}},
+          "props_in_reach": {"type": "array", "items": {"type": "string"}},
+          "sightlines": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+          "exit_vectors": {"type": "array", "items": {"type": "string"}},
+          "goal": {"type": "string"},
+          "conflicts": {"type": "array", "items": {"type": "string"}},
+          "disaster": {"type": ["string", "null"], "enum": ["no", "yes_but", "no_and_furthermore", "yes", null]},
+          "stakes_if_lost": {"type": "string"},
+          "turning_point": {"type": "string", "enum": ["revelation", "action_twist"]},
+          "reread_changed_scene_id": {"type": ["string", "null"]},
+          "causal_link_from_prev": {"type": ["string", "null"], "enum": ["therefore", "but", null]},
+          "beats": {
+            "type": "object",
+            "properties": {"기": {"type": "string"}, "승": {"type": "string"}, "전": {"type": "string"}, "결": {"type": "string"}}
+          },
+          "sequel": {
+            "type": "object",
+            "properties": {
+              "reaction": {"type": "string"},
+              "dilemma": {"type": "array", "items": {"type": "string"}},
+              "decision": {"type": "string"}
+            }
+          },
+          "dialogue": {"type": "object"},
+          "props": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {"id": {"type": "string"}, "surface": {"type": "string"}, "role": {"type": "string"}}
+            }
+          },
+          "submerged_facts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["fact"],
+              "properties": {
+                "fact": {"type": "string", "minLength": 1},
+                "forbidden_surface_phrases": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          },
+          "ledger_tokens": {"type": "array", "items": {"type": "string"}},
+          "value": {
+            "type": "object",
+            "properties": {"axis": {"type": "string"}, "open": {"type": "string"}, "close": {"type": "string"}}
+          },
+          "pressure_packet": {
+            "type": "object",
+            "properties": {
+              "if_engage": {"type": "string"},
+              "if_stall": {"type": "string"},
+              "if_leave": {"type": "string"},
+              "clock_delta": {"type": ["string", "integer"]}
+            }
+          },
+          "decision_fork": {
+            "type": "object",
+            "properties": {
+              "situation": {"type": "string"},
+              "pressure_applied": {"type": "string"},
+              "options": {"type": "array", "items": {"type": "string"}},
+              "clock_delta": {"type": ["string", "integer"]},
+              "protagonist_choice_text": {"type": "string"}
+            }
+          },
+          "beat_kind": {"type": "string"}
+        }
+      }
+    }
+  }
+}

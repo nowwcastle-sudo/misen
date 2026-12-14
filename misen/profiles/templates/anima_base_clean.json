@@ -1,0 +1,113 @@
+{
+  "profile_id": "anima_base_clean",
+  "display_name": "Anima base, no style LoRA",
+  "family": "anima_base",
+  "template_ids": [
+    "ANIMA_BASE"
+  ],
+  "registry_template_keys": [],
+  "backend": "anima",
+  "base_checkpoint": "anima-base.safetensors",
+  "style_loras": [],
+  "lora_saturation": "low",
+  "score_tag_policy": "keep",
+  "mandatory_style_triggers": [],
+  "sampler": {
+    "steps": 30,
+    "cfg": 4.0,
+    "sampler_name": "er_sde",
+    "scheduler": "simple",
+    "source": "generic start value; calibrate with a same-latent A/B before production"
+  },
+  "negative_prompt_split": {
+    "negative_scene": [
+      "watermark",
+      "signature",
+      "text",
+      "extra fingers",
+      "fused fingers",
+      "missing fingers",
+      "extra hands"
+    ],
+    "quality_neg": [
+      "worst quality",
+      "low quality",
+      "score_1",
+      "score_2",
+      "score_3",
+      "artist name",
+      "blurry",
+      "jpeg artifacts",
+      "chromatic aberration"
+    ]
+  },
+  "conflict_guards": {
+    "nag_with_refadapter": "forbidden",
+    "default_1p_ref_guidance": 1.0,
+    "ref_guidance_gt1_max_ref_end": 0.6,
+    "mod_w_profile": "off",
+    "lllite_end_percent_max": 0.45,
+    "lllite_preserve_wrapper": true,
+    "spectrum_easycache": false,
+    "spectrum_smc_cfg_scale": 0.2,
+    "pixel_decoder_multi_area": "forbidden",
+    "pixel_decoder_tail_guard": "require_unskipped_final_2_steps",
+    "wrapper_chain_order": [
+      "model",
+      "template_lora",
+      "ref_adapter",
+      "anima_lllite",
+      "pixel_head_tap",
+      "spectrum",
+      "pixel_decode"
+    ]
+  },
+  "verified_capabilities": [
+    "anima_dual_prompt"
+  ],
+  "unverified_capabilities": [
+    "ref_adapter_v2",
+    "snap_ref_stitch_2p",
+    "anima_lllite_depth_lineart",
+    "anima_3dpose_outline",
+    "signed_3d_plate_composite",
+    "pixel_decoder_x2",
+    "anima_nag",
+    "anima_mod_guidance",
+    "spectrum_ksampler"
+  ],
+  "capability_status": "generic_base_uncalibrated",
+  "calibration_status": "pending_live_ab",
+  "qa_mode": "standard_relative_zscore",
+  "dark_clip_policy": "standard_relative_zscore",
+  "qa_calibration_baseline": {
+    "tenengrad_mean": null,
+    "tenengrad_std": null,
+    "dark_ratio_mean": null,
+    "dark_ratio_std": null,
+    "flat_noise_laplacian_ceiling": null,
+    "z_score_floor": -2.5,
+    "n_samples": 0,
+    "calibrated_at": null
+  },
+  "rights_audit": {
+    "track_a_allowed": true,
+    "track_b_allowed": true,
+    "external_commercial_allowed": true,
+    "explicit_non_commercial_assets": [],
+    "unrecorded_allowed_assets": [],
+    "per_template": {
+      "ANIMA_BASE": {
+        "external_commercial_allowed": true,
+        "explicit_non_commercial_assets": [],
+        "unrecorded_allowed_assets": []
+      }
+    },
+    "weights_license": "CircleStone Labs Non-Commercial License",
+    "output_commercial_allowed": true,
+    "redistribution_allowed": false,
+    "license_notes": "Two axes: the weights are non-commercial, generated images may be used commercially. Selling or hosting the weights for paid access needs a separate licence, so redistribution is recorded as not allowed. No style LoRA is attached.",
+    "upstream_base_license": "CircleStone Labs Non-Commercial License; the model card states the restriction applies only to the model, not to outputs.",
+    "evidence_source": "https://huggingface.co/circlestone-labs/Anima model card"
+  }
+}

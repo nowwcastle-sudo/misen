@@ -1,0 +1,45 @@
+{
+  "schema": "misen_genre_profiles/1",
+  "_doc": [
+    "Tier-2 장르 극작 프로파일. misen prose cards(및 crack export-work-spec·prose revise-gate --pass 1)의 장면 갈등 하한, 4코너 공격 벡터 하한, 일상 goal 허가, 조용한 전환 간격만 바꾼다.",
+    "선택 순서: CLI --genre-profile > scene_cards.genre_profile > default_profile. 작품 craft_thresholds.json은 프로파일 값 위에 덮인다.",
+    "키 뜻: *_min은 HARD 하한(미만이면 종료 1), *_warn_min은 WARN 목표(하한 이상·목표 미만이면 WARN). forbid_everyday_surface_goal이 true면 일상·휴식 goal은 beat_kind quiet_transition일 때만, false면 그 장면 submerged_facts가 submerged_facts_min 이상일 때도 허가.",
+    "Tier-1(인과 and_then 0, 전 재독, 무대 layout.json 일치, 숨은 사실, 컴파일 불변식 I1~I8)은 어떤 프로파일도 바꾸지 않는다. thriller 값은 DEFAULT_THRESHOLDS와 같다(테스트가 대조)."
+  ],
+  "default_profile": "thriller",
+  "profiles": {
+    "thriller": {
+      "label": "스릴러·느와르·사건/정치극",
+      "thresholds": {
+        "conflicts_min": 3,
+        "conflicts_warn_min": 3,
+        "four_corner_min_vectors": 4,
+        "four_corner_warn_min_vectors": 4,
+        "forbid_everyday_surface_goal": true,
+        "quiet_transition_every_n_scenes": 4
+      }
+    },
+    "romance": {
+      "label": "관계·감정선·로맨스·캐릭터극",
+      "thresholds": {
+        "conflicts_min": 1,
+        "conflicts_warn_min": 2,
+        "four_corner_min_vectors": 2,
+        "four_corner_warn_min_vectors": 4,
+        "forbid_everyday_surface_goal": false,
+        "quiet_transition_every_n_scenes": 4
+      }
+    },
+    "literary": {
+      "label": "문학 단편·여백·정서·일상 균열",
+      "thresholds": {
+        "conflicts_min": 1,
+        "conflicts_warn_min": 2,
+        "four_corner_min_vectors": 1,
+        "four_corner_warn_min_vectors": 3,
+        "forbid_everyday_surface_goal": false,
+        "quiet_transition_every_n_scenes": 2
+      }
+    }
+  }
+}

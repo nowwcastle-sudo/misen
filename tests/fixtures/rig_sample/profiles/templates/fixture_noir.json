@@ -1,0 +1,108 @@
+{
+  "profile_id": "fixture_noir",
+  "display_name": "Fixture noir (chiaroscuro, mod guidance pinned off)",
+  "family": "fixture_noir",
+  "template_ids": [
+    "FXN"
+  ],
+  "registry_template_keys": [],
+  "backend": "anima",
+  "base_checkpoint": "fixture_noir_base.safetensors",
+  "style_loras": [],
+  "lora_saturation": "low",
+  "score_tag_policy": "optional_omit",
+  "mandatory_style_triggers": [
+    "@fx_noir"
+  ],
+  "sampler": {
+    "steps": 30,
+    "cfg": 4.0,
+    "sampler_name": "er_sde",
+    "scheduler": "simple",
+    "source": "generic start value; calibrate with a same-latent A/B before production"
+  },
+  "negative_prompt_split": {
+    "negative_scene": [
+      "thick black outline",
+      "hard black shadows",
+      "watermark",
+      "text",
+      "extra fingers"
+    ],
+    "quality_neg": [
+      "worst quality",
+      "low quality",
+      "underexposed"
+    ]
+  },
+  "conflict_guards": {
+    "nag_with_refadapter": "forbidden",
+    "default_1p_ref_guidance": 1.0,
+    "ref_guidance_gt1_max_ref_end": 0.6,
+    "mod_w_profile": "off",
+    "lllite_end_percent_max": 0.45,
+    "lllite_preserve_wrapper": true,
+    "spectrum_easycache": false,
+    "spectrum_smc_cfg_scale": 0.2,
+    "pixel_decoder_multi_area": "forbidden",
+    "pixel_decoder_tail_guard": "require_unskipped_final_2_steps",
+    "wrapper_chain_order": [
+      "model",
+      "template_lora",
+      "ref_adapter",
+      "anima_lllite",
+      "pixel_head_tap",
+      "spectrum",
+      "pixel_decode"
+    ],
+    "mod_w_locked_off": true
+  },
+  "verified_capabilities": [
+    "anima_dual_prompt"
+  ],
+  "unverified_capabilities": [
+    "ref_adapter_v2",
+    "snap_ref_stitch_2p",
+    "anima_lllite_depth_lineart",
+    "anima_3dpose_outline",
+    "signed_3d_plate_composite",
+    "pixel_decoder_x2",
+    "anima_nag",
+    "anima_mod_guidance",
+    "spectrum_ksampler"
+  ],
+  "capability_status": "generic_base_uncalibrated",
+  "calibration_status": "pending_live_ab",
+  "qa_mode": "chiaroscuro_relative_zscore",
+  "dark_clip_policy": "chiaroscuro_exempt_relative_zscore",
+  "qa_calibration_baseline": {
+    "tenengrad_mean": null,
+    "tenengrad_std": null,
+    "dark_ratio_mean": null,
+    "dark_ratio_std": null,
+    "flat_noise_laplacian_ceiling": null,
+    "z_score_floor": -2.5,
+    "n_samples": 0,
+    "calibrated_at": null
+  },
+  "rights_audit": {
+    "track_a_allowed": true,
+    "track_b_allowed": true,
+    "external_commercial_allowed": true,
+    "explicit_non_commercial_assets": [],
+    "unrecorded_allowed_assets": [],
+    "per_template": {
+      "FXN": {
+        "external_commercial_allowed": true,
+        "explicit_non_commercial_assets": [],
+        "unrecorded_allowed_assets": []
+      }
+    },
+    "weights_license": "Fixture Non-Commercial Weights License",
+    "output_commercial_allowed": true,
+    "redistribution_allowed": false,
+    "license_notes": "Synthetic fixture.",
+    "upstream_base_license": "Fixture Non-Commercial Weights License (outputs may be used commercially)",
+    "evidence_source": "synthetic test fixture"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "misen",
+  "description": "Mise-en-scene studio: contract-gated prose and scene art production.",
+  "owner": {
+    "name": "misen contributors"
+  },
+  "plugins": [
+    {
+      "name": "misen",
+      "source": "./",
+      "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature."
+    }
+  ]
+}

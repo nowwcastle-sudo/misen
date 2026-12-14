@@ -1,0 +1,5 @@
+{
+  "schema": "misen_leak_denylist/1",
+  "literals": ["Fixture Private Title", "fixture-private-codename"],
+  "regexes": []
+}

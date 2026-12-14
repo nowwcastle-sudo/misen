@@ -1,0 +1,6 @@
+interface:
+  display_name: "misen prose"
+  short_description: "Korean web novels and story-chat bots: scene cards, 퇴고 passes, judge reject, ledger, register and release"
+  default_prompt: "Use $misen-prose to plan, write, revise and release this work through the misen gate."
+policy:
+  allow_implicit_invocation: true

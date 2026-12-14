@@ -1,0 +1,86 @@
+{
+  "schema_version": "platform_profile/1",
+  "profile_id": "crack_wrtn_ai",
+  "verified_date": "2026-12-14",
+  "prompt_max_utf16": 5000,
+  "starting_sets_max": 5,
+  "starting_name_max_utf16": 25,
+  "starting_opening_max_utf16": 1500,
+  "starting_prompt_max_utf16": 2000,
+  "keywordbook_max_items": 100,
+  "keywordbook_name_max_utf16": 20,
+  "keywordbook_prompt_max_utf16": 600,
+  "keywordbook_keywords_max": 5,
+  "keywordbook_keyword_max_utf16": 15,
+  "keywordbook_simultaneous_active_cap": 4,
+  "image_trigger_vocab_max_utf16": 50,
+  "image_category_situation_vocab_max": 80,
+  "image_slots_default_cap": 100,
+  "summary_max_utf16": 70,
+  "detail_description_max_utf16": 1000,
+  "recommended_question_max_utf16": 40,
+  "creator_comment_max_utf16": 150,
+  "mobile_right_ui_mask_ratio": 0.17,
+  "nlm_query_max_chars": 3000,
+  "nlm_verify_span_max_chars": 1800,
+  "model_profiles": {
+    "gemini_3_1_pro": {"cracker_cost": 145, "tier": "paid_deep"},
+    "solar_pro_3": {"cracker_cost": 0, "tier": "free_entry"}
+  },
+  "spec_house_limits": {
+    "custom_template_chars": 7000,
+    "min_headroom_ratio": 0.15,
+    "template_warn_chars": 5500,
+    "one_line_intro_chars": 30,
+    "play_guide_chars": 500,
+    "opening_chars": 1000,
+    "keywordbook_note_chars": 400,
+    "keywordbook_notes": 20,
+    "keywordbook_keywords": 5,
+    "info_lines": 6,
+    "start_settings": 3,
+    "start_name_chars": 12,
+    "keyword_simultaneous_reserved_always_on": 1
+  },
+  "ops_gates": {
+    "front_door_title": {
+      "male_sim_max_chars": 15,
+      "female_min_chars": 6,
+      "female_max_chars": 20,
+      "hook_head_chars": 10,
+      "observed_popular_median_chars": 10
+    },
+    "front_door_tags": {
+      "emotion_relation_min": 2,
+      "official_collection_min": 1
+    },
+    "canary": {
+      "smoke_turns": {"low_cost": 15, "recommended": 15, "fable": 5},
+      "deep_turns": {"recommended": 25, "other_family": 25, "free_play": 10},
+      "ab_ultimatum_rate_max": 0.15,
+      "control_min_turns": 10,
+      "mobile_check_width_px": 360,
+      "first_event_understood_within_s": 30
+    },
+    "signal_gate": {
+      "window_hours": [48, 72],
+      "publish_time_kst": "00:05",
+      "initial_exposure_window_hours": 24,
+      "min_release_gap_days": 7,
+      "early_check_day": 2,
+      "early_min_net_new_users": 15,
+      "scale_check_day": 7,
+      "scale_min_net_new_users": 30,
+      "scale_min_turns_per_user": 20,
+      "hold_min_net_new_users": 8,
+      "opening_fix_below_turns_per_user": 10,
+      "max_corrections": 1,
+      "update_batches_per_week_max": 1
+    },
+    "humanize_delivery": {
+      "grade_min": "A",
+      "s1_max": 0,
+      "change_rate_max": 0.30
+    }
+  }
+}

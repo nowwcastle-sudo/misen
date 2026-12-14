@@ -1,0 +1,40 @@
+{
+  "schema_version": "judge_rubric/1",
+  "kind": "prose",
+  "role": "prose-critic",
+  "verdict_rule": "Any blocker makes the verdict REJECT. PASS requires an empty blockers list.",
+  "blocker_categories": [
+    "CONTRACT_BREACH",
+    "CANON_CONTRADICTION",
+    "HIDDEN_FACT_LEAK",
+    "CONTINUITY_BREAK",
+    "CRAFT_FAILURE",
+    "LANGUAGE_DEFECT",
+    "PLACEHOLDER_TEXT"
+  ],
+  "category_definitions": {
+    "CONTRACT_BREACH": "An acceptance item of the sealed contract is missing or contradicted.",
+    "CANON_CONTRADICTION": "A name, fact, place or timeline conflicts with the contract or the canon given.",
+    "HIDDEN_FACT_LEAK": "A fact the contract marks as hidden is revealed in the text.",
+    "CONTINUITY_BREAK": "Point of view, space, time or object continuity breaks inside the beat.",
+    "CRAFT_FAILURE": "The scene does not work: no turn, summary in place of scene, flat or unclear stakes.",
+    "LANGUAGE_DEFECT": "Broken grammar, wrong register for the genre, machine-translation artefacts.",
+    "PLACEHOLDER_TEXT": "Outlines, TODO text, notes to the reviewer or unfinished passages."
+  },
+  "angles": [
+    {"id": "contract_fidelity", "focus": "Does the text deliver every acceptance item of the sealed contract, and nothing it forbids?"},
+    {"id": "craft", "focus": "Scene construction, voice, subtext, rhythm and clarity of stakes."},
+    {"id": "continuity", "focus": "Internal logic, spatial and temporal continuity, character consistency, hidden-fact discipline."}
+  ],
+  "checks": [
+    "Every acceptance item of the contract is visibly delivered.",
+    "No fact marked hidden in the contract is stated or strongly implied.",
+    "Names, places and timeline agree with the contract and any canon given.",
+    "The beat has a turn: something changes for a character or for what the reader knows.",
+    "Point of view and tense stay consistent unless the contract asks for a shift.",
+    "Dialogue carries subtext; narration does not restate what dialogue already shows.",
+    "The text is finished prose with no placeholders or reviewer notes."
+  ],
+  "minor_policy": "A defect that breaks no contract item and does not hurt the reading experience is a minor, not a blocker.",
+  "location_format": "Paragraph number plus a quote of at most twelve words."
+}

@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/template_profile.schema.json",
+  "title": "misen declarative template family profile",
+  "description": "One file per template family. Active fields name only locally installed assets. verified_capabilities means weights and nodes are installed and graph-wired; live quality calibration is tracked separately by calibration_status. Licences are recorded on two axes in rights_audit: weights_license (what the weights licence allows) and output_commercial_allowed (whether generated images may be sold).",
+  "type": "object",
+  "required": ["profile_id", "display_name", "family", "template_ids", "registry_template_keys", "backend",
+               "base_checkpoint", "style_loras", "lora_saturation", "score_tag_policy", "mandatory_style_triggers",
+               "sampler", "negative_prompt_split", "conflict_guards", "verified_capabilities",
+               "unverified_capabilities", "capability_status", "calibration_status", "qa_mode", "dark_clip_policy",
+               "qa_calibration_baseline", "rights_audit"],
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
+    "display_name": {"type": "string"},
+    "family": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+    "template_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"}},
+    "registry_template_keys": {"type": "array", "items": {"type": "string"}},
+    "backend": {"enum": ["anima", "sdxl"]},
+    "base_checkpoint": {"type": "string", "minLength": 1},
+    "checkpoint_variants": {"type": "object", "additionalProperties": {"type": "string"}},
+    "style_loras": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "status": {"enum": ["installed_registry", "candidate_not_installed"]},
+          "weight": {"type": "number", "minimum": 0, "maximum": 2},
+          "templates": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "lora_saturation": {"enum": ["low", "medium", "high", "high_merged"]},
+    "recommended_extra_lora_sum_max": {"type": "number", "minimum": 0, "maximum": 2},
+    "score_tag_policy": {"enum": ["optional_omit", "omit_default", "keep"]},
+    "mandatory_style_triggers": {"type": "array", "items": {"type": "string"}},
+    "mandatory_style_triggers_by_template": {"type": "object",
+                                             "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+    "low_strength_turbo": {
+      "type": "object",
+      "required": ["model", "strength_min", "strength_max", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "strength_min": {"type": "number", "minimum": 0, "maximum": 1},
+        "strength_max": {"type": "number", "minimum": 0, "maximum": 1},
+        "status": {"enum": ["installed_registry", "candidate_not_installed"]}
+      }
+    },
+    "sampler": {
+      "type": "object",
+      "required": ["steps", "cfg", "sampler_name"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+        "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+        "sampler_name": {"type": "string"},
+        "scheduler": {"type": "string"},
+        "source": {"type": "string"}
+      }
+    },
+    "registry_defaults": {"type": "object"},
+    "negative_prompt_split": {
+      "type": "object",
+      "required": ["negative_scene", "quality_neg"],
+      "additionalProperties": false,
+      "properties": {
+        "negative_scene": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "quality_neg": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "per_template_negative_scene_extra": {"type": "object",
+                                               "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+        "removed_on_purpose": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "conflict_guards": {
+      "type": "object",
+      "required": ["nag_with_refadapter", "default_1p_ref_guidance", "ref_guidance_gt1_max_ref_end", "mod_w_profile",
+                   "lllite_end_percent_max", "lllite_preserve_wrapper", "spectrum_easycache", "spectrum_smc_cfg_scale",
+                   "pixel_decoder_multi_area", "pixel_decoder_tail_guard", "wrapper_chain_order"],
+      "additionalProperties": false,
+      "properties": {
+        "nag_with_refadapter": {"const": "forbidden"},
+        "default_1p_ref_guidance": {"type": "number", "minimum": 0, "maximum": 1.0},
+        "ref_guidance_gt1_max_ref_end": {"type": "number", "minimum": 0, "maximum": 0.6},
+        "mod_w_profile": {"enum": ["off", "step_i14", "step_i8_skip27"]},
+        "mod_w_locked_off": {"type": "boolean", "description": "true pins mod_w_profile to 'off' for checkpoints that conflict with mod guidance"},
+        "lllite_end_percent_max": {"type": "number", "minimum": 0, "maximum": 0.45},
+        "lllite_preserve_wrapper": {"const": true},
+        "spectrum_easycache": {"const": false},
+        "spectrum_smc_cfg_scale": {"type": "number", "minimum": 0, "maximum": 1},
+        "pixel_decoder_multi_area": {"const": "forbidden"},
+        "pixel_decoder_tail_guard": {"enum": ["require_unskipped_final_2_steps"]},
+        "wrapper_chain_order": {"type": "array", "minItems": 7, "items": {"type": "string"}}
+      }
+    },
+    "verified_capabilities": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["anima_dual_prompt", "ref_adapter_v2", "snap_ref_stitch_2p", "anima_lllite_depth_lineart",
+                         "anima_3dpose_outline", "signed_3d_plate_composite", "pixel_decoder_x2_candidate",
+                         "pixel_decoder_x2", "anima_nag", "anima_mod_guidance", "spectrum_ksampler",
+                         "base_txt2img_only"]}
+    },
+    "unverified_capabilities": {"type": "array", "items": {"type": "string"}},
+    "capability_status": {"type": "string"},
+    "capability_evidence": {"type": "object"},
+    "calibration_status": {"enum": ["pending_live_ab", "calibrated", "rejected"]},
+    "qa_mode": {"enum": ["soft_medium_relative_zscore", "semireal_gloss_relative_zscore", "standard_relative_zscore",
+                         "chiaroscuro_relative_zscore"]},
+    "dark_clip_policy": {"enum": ["standard_relative_zscore", "chiaroscuro_exempt_relative_zscore"]},
+    "qa_calibration_baseline": {
+      "type": "object",
+      "required": ["tenengrad_mean", "tenengrad_std", "dark_ratio_mean", "dark_ratio_std",
+                   "flat_noise_laplacian_ceiling", "z_score_floor", "n_samples", "calibrated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "tenengrad_mean": {"type": ["number", "null"]},
+        "tenengrad_std": {"type": ["number", "null"]},
+        "dark_ratio_mean": {"type": ["number", "null"]},
+        "dark_ratio_std": {"type": ["number", "null"]},
+        "chroma_mean": {"type": ["number", "null"]},
+        "chroma_std": {"type": ["number", "null"]},
+        "flat_noise_mean": {"type": ["number", "null"]},
+        "flat_noise_std": {"type": ["number", "null"]},
+        "flat_noise_laplacian_ceiling": {"type": ["number", "null"]},
+        "z_score_floor": {"type": "number", "maximum": 0},
+        "n_samples": {"type": "integer", "minimum": 0},
+        "calibrated_at": {"type": ["string", "null"]}
+      }
+    },
+    "rights_audit": {
+      "type": "object",
+      "description": "Recorded licence facts for the style stack. The release-track decision is made by misen.prompt_canon.audit_release_track under the merged rights policy; Hunyuan3D is blocked there for every track regardless of policy.",
+      "required": ["track_a_allowed", "track_b_allowed", "external_commercial_allowed",
+                   "explicit_non_commercial_assets", "unrecorded_allowed_assets", "per_template",
+                   "weights_license", "output_commercial_allowed", "redistribution_allowed",
+                   "license_notes", "upstream_base_license", "evidence_source"],
+      "additionalProperties": false,
+      "properties": {
+        "track_a_allowed": {"type": "boolean"},
+        "track_b_allowed": {"type": "boolean"},
+        "external_commercial_allowed": {"type": "boolean"},
+        "explicit_non_commercial_assets": {"type": "array", "items": {"type": "object", "required": ["asset", "reason"]},
+          "description": "Assets whose licence record forbids selling generated images (civitai allowCommercialUse without Image, or tagged explicit_non_commercial)."},
+        "unrecorded_allowed_assets": {"type": "array", "items": {"type": "object", "required": ["asset", "reason"]},
+          "description": "Assets with no local licence record. The rights policy decides whether they block."},
+        "weights_license": {"type": "string", "minLength": 1,
+          "description": "Licence of the base weights, or 'unrecorded'."},
+        "output_commercial_allowed": {"type": ["boolean", "null"],
+          "description": "Whether the base weights' licence lets generated images be used commercially; null when unrecorded."},
+        "redistribution_allowed": {"type": ["boolean", "null"],
+          "description": "Whether the weights themselves may be redistributed; null when unrecorded."},
+        "license_notes": {"type": "string"},
+        "upstream_base_license": {"type": "string"},
+        "per_template": {"type": "object", "additionalProperties": {
+          "type": "object", "required": ["external_commercial_allowed", "explicit_non_commercial_assets", "unrecorded_allowed_assets"],
+          "additionalProperties": false,
+          "properties": {"external_commercial_allowed": {"type": "boolean"},
+                         "explicit_non_commercial_assets": {"type": "array", "items": {"type": "object", "required": ["asset", "reason"]}},
+                         "unrecorded_allowed_assets": {"type": "array", "items": {"type": "object", "required": ["asset", "reason"]}}}}},
+        "evidence_source": {"type": "string"}
+      }
+    },
+    "notes": {"type": "array", "items": {"type": "string"}},
+    "measured_environment": {
+      "type": "object",
+      "description": "Setup the profile's constants were measured on; scene template-show and guard warn on drift.",
+      "additionalProperties": false,
+      "properties": {
+        "comfyui_version": {"type": "string"},
+        "measured_at": {"type": "string"},
+        "base_checkpoint_bytes": {"type": "integer", "minimum": 1},
+        "base_checkpoint_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

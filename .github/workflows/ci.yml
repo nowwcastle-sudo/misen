@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stdlib:
+    name: stdlib (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build backend for the offline wheel test
+        run: python -m pip install "setuptools>=64"
+      - name: Unit tests (visual tests may skip only for the missing visual extras)
+        shell: bash
+        run: python -m unittest discover -s tests -v 2>&1 | tee unittest.log
+      - name: Skip budget
+        shell: bash
+        run: python scripts/check_skips.py --input unittest.log --max-skips 0 --allow-reason "visual extras"
+      - name: Leak gate
+        shell: bash
+        run: python scripts/leak_gate.py --all --history --check-png-chunks
+
+  visual:
+    name: visual extras (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install with visual extras
+        run: python -m pip install "setuptools>=64" ".[visual]"
+      - name: Unit tests with zero skips
+        shell: bash
+        run: python -m unittest discover -s tests -v 2>&1 | tee unittest.log
+      - name: Skip budget
+        shell: bash
+        run: python scripts/check_skips.py --input unittest.log --max-skips 0
+      - name: Leak gate
+        shell: bash
+        run: python scripts/leak_gate.py --all --history --check-png-chunks
+      - name: Release verifier
+        shell: bash
+        run: python scripts/verify_release.py

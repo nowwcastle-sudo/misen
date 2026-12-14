@@ -1,0 +1,10 @@
+{
+  "schema": "misen_rights_policy/1",
+  "decided": "fixture operator policy",
+  "track_policies": {
+    "track_a_public_growth": {"unrecorded_license_policy": "allow_by_default", "explicit_nc_model_weights": "allow", "explicit_nc_other_assets": "warn"},
+    "track_b_original_unreleased": {"unrecorded_license_policy": "allow_by_default", "explicit_nc_model_weights": "allow", "explicit_nc_other_assets": "block"},
+    "external_novel_webtoon": {"unrecorded_license_policy": "allow_by_default", "explicit_nc_model_weights": "block", "explicit_nc_other_assets": "block"}
+  },
+  "sensitive_egress_keywords": ["fixture-secret-term"]
+}

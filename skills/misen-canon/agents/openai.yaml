@@ -1,0 +1,6 @@
+interface:
+  display_name: "misen canon"
+  short_description: "Canon packs, continuity queries and the 3D room layout behind a work"
+  default_prompt: "Use $misen-canon to set up the canon vault or fix the room layout for this work."
+policy:
+  allow_implicit_invocation: true

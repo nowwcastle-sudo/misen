@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/beat_contract.schema.json",
+  "title": "misen beat contract",
+  "description": "What one beat (a chapter, scene or cut) must deliver. Sealed into the ledger before any submission.",
+  "type": "object",
+  "required": ["kind"],
+  "properties": {
+    "schema": {"type": "string", "const": "misen_beat_contract/1"},
+    "beat_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "kind": {"type": "string", "enum": ["prose", "visual"]},
+    "required": {"type": "boolean"},
+    "title": {"type": "string"},
+    "brief": {"type": "string"},
+    "acceptance": {"type": "array", "items": {"type": "string"}},
+    "genre_profile": {"type": ["string", "null"]},
+    "strict_style": {"type": "boolean"},
+    "template_id": {"type": ["string", "null"]},
+    "image_kind": {"type": ["string", "null"]},
+    "anatomy_boxes": {"type": ["array", "null"]},
+    "craft_allow_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gate"],
+        "properties": {
+          "gate": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "max_rerolls": {"type": "integer", "minimum": 1},
+    "max_judge_calls": {"type": "integer", "minimum": 1}
+  }
+}

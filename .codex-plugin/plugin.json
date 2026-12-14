@@ -1,0 +1,34 @@
+{
+  "name": "misen",
+  "version": "1.0.0",
+  "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature.",
+  "author": {
+    "name": "misen contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "fiction",
+    "prose",
+    "scene",
+    "canon",
+    "gate",
+    "ledger"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "misen",
+    "shortDescription": "Gated prose and scene art studio",
+    "longDescription": "Plan, write and judge long-form fiction and staged scene art through sealed contracts, deterministic checks, blind read-only judging and a hash-chained ledger.",
+    "developerName": "misen contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Canon packs",
+      "Prose beats",
+      "Scene art"
+    ],
+    "defaultPrompt": "Start a misen production for my story.",
+    "websiteURL": "https://github.com/nowwcastle-sudo/misen",
+    "privacyPolicyURL": "https://github.com/nowwcastle-sudo/misen/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/nowwcastle-sudo/misen/blob/main/TERMS.md"
+  }
+}

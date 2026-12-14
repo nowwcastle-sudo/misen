@@ -1,0 +1,179 @@
+{
+  "profile_id": "fixture_mix",
+  "display_name": "Fixture mix (FX1 clean, FX2 with a non-commercial style LoRA)",
+  "family": "fixture_mix",
+  "template_ids": [
+    "FX1",
+    "FX2"
+  ],
+  "registry_template_keys": [
+    "FX1_FixtureClean (fixture)",
+    "FX2_FixtureNc (fixture)"
+  ],
+  "backend": "anima",
+  "base_checkpoint": "fixture_merge.safetensors",
+  "style_loras": [
+    {
+      "name": "fixture_style.safetensors",
+      "status": "installed_registry",
+      "weight": 0.4,
+      "templates": [
+        "FX1",
+        "FX2"
+      ]
+    },
+    {
+      "name": "fixture_nc_style.safetensors",
+      "status": "installed_registry",
+      "weight": 0.3,
+      "templates": [
+        "FX2"
+      ]
+    }
+  ],
+  "lora_saturation": "medium",
+  "score_tag_policy": "omit_default",
+  "mandatory_style_triggers": [
+    "@fx_artist"
+  ],
+  "sampler": {
+    "steps": 30,
+    "cfg": 4.0,
+    "sampler_name": "er_sde",
+    "scheduler": "simple",
+    "source": "generic start value; calibrate with a same-latent A/B before production"
+  },
+  "negative_prompt_split": {
+    "negative_scene": [
+      "thick black outline",
+      "hard black shadows",
+      "watermark",
+      "signature",
+      "text",
+      "extra fingers",
+      "fused fingers",
+      "missing fingers",
+      "extra hands"
+    ],
+    "quality_neg": [
+      "worst quality",
+      "low quality",
+      "score_1",
+      "score_2",
+      "score_3",
+      "blurry"
+    ],
+    "per_template_negative_scene_extra": {
+      "FX2": [
+        "warm orange tint"
+      ]
+    }
+  },
+  "conflict_guards": {
+    "nag_with_refadapter": "forbidden",
+    "default_1p_ref_guidance": 1.0,
+    "ref_guidance_gt1_max_ref_end": 0.6,
+    "mod_w_profile": "step_i8_skip27",
+    "lllite_end_percent_max": 0.45,
+    "lllite_preserve_wrapper": true,
+    "spectrum_easycache": false,
+    "spectrum_smc_cfg_scale": 0.2,
+    "pixel_decoder_multi_area": "forbidden",
+    "pixel_decoder_tail_guard": "require_unskipped_final_2_steps",
+    "wrapper_chain_order": [
+      "model",
+      "template_lora",
+      "ref_adapter",
+      "anima_lllite",
+      "pixel_head_tap",
+      "spectrum",
+      "pixel_decode"
+    ]
+  },
+  "verified_capabilities": [
+    "anima_dual_prompt",
+    "ref_adapter_v2",
+    "anima_mod_guidance"
+  ],
+  "unverified_capabilities": [
+    "pixel_decoder_x2"
+  ],
+  "capability_status": "calibrated_live_ab",
+  "calibration_status": "calibrated",
+  "qa_mode": "standard_relative_zscore",
+  "dark_clip_policy": "standard_relative_zscore",
+  "qa_calibration_baseline": {
+    "tenengrad_mean": 2400.0,
+    "tenengrad_std": 600.0,
+    "dark_ratio_mean": 0.01,
+    "dark_ratio_std": 0.02,
+    "chroma_mean": 10.0,
+    "chroma_std": 2.5,
+    "flat_noise_mean": 0.8,
+    "flat_noise_std": 0.25,
+    "flat_noise_laplacian_ceiling": 1.6,
+    "z_score_floor": -2.5,
+    "n_samples": 6,
+    "calibrated_at": "2026-01-01T00:00:00+00:00"
+  },
+  "rights_audit": {
+    "track_a_allowed": true,
+    "track_b_allowed": true,
+    "external_commercial_allowed": false,
+    "explicit_non_commercial_assets": [
+      {
+        "asset": "fixture_nc_style.safetensors",
+        "reason": "civitai allowCommercialUse lacks Image"
+      }
+    ],
+    "unrecorded_allowed_assets": [
+      {
+        "asset": "fixture_merge.safetensors",
+        "reason": "local merge, no license record"
+      }
+    ],
+    "per_template": {
+      "FX1": {
+        "external_commercial_allowed": true,
+        "explicit_non_commercial_assets": [],
+        "unrecorded_allowed_assets": [
+          {
+            "asset": "fixture_merge.safetensors",
+            "reason": "local merge, no license record"
+          }
+        ]
+      },
+      "FX2": {
+        "external_commercial_allowed": false,
+        "explicit_non_commercial_assets": [
+          {
+            "asset": "fixture_nc_style.safetensors",
+            "reason": "civitai allowCommercialUse lacks Image"
+          }
+        ],
+        "unrecorded_allowed_assets": [
+          {
+            "asset": "fixture_merge.safetensors",
+            "reason": "local merge, no license record"
+          }
+        ]
+      }
+    },
+    "weights_license": "Fixture Non-Commercial Weights License",
+    "output_commercial_allowed": true,
+    "redistribution_allowed": false,
+    "license_notes": "Synthetic fixture: non-commercial weights whose outputs may be sold; FX2 adds an explicit non-commercial LoRA.",
+    "upstream_base_license": "Fixture Non-Commercial Weights License (outputs may be used commercially)",
+    "evidence_source": "synthetic test fixture"
+  },
+  "recommended_extra_lora_sum_max": 0.75,
+  "mandatory_style_triggers_by_template": {
+    "FX1": [
+      "@fx_artist"
+    ],
+    "FX2": [
+      "@fx_artist",
+      "@fx_second"
+    ]
+  }
+}

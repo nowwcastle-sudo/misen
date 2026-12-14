@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "misen/project_manifest.schema.json",
+  "title": "misen work project manifest",
+  "description": "Per-work manifest stored at <work_dir>/project_manifest.json. Scale, policy and rights come from here; no work value is hardcoded in the package. A manifest may only tighten Ring 0 and Ring 1 limits.",
+  "type": "object",
+  "required": [
+    "schema_version", "work_slug", "title", "genre_promise", "release_track",
+    "narrative_scale_profile", "immutable_core_values", "mutable_arc_axes",
+    "style_template_id", "nlm_vault", "stage_locations", "visual_matrix_policy",
+    "protected_lorebook_page_ids", "rights_policy"
+  ],
+  "properties": {
+    "schema_version": {"const": "project_manifest/1"},
+    "work_slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
+    "title": {"type": "string", "minLength": 1},
+    "genre_promise": {"type": "string", "minLength": 1, "description": "Emotional and genre contract the reader can recognise at entry, without plot mechanics."},
+    "release_track": {"enum": ["track_a_public_growth", "track_b_original_unreleased", "external_novel_webtoon"]},
+    "genre_profile": {"enum": ["thriller", "romance", "literary"], "description": "Tier-2 dramaturgy profile in misen/profiles/genres.json. misen prose reads --genre-profile > scene_cards.genre_profile > the default profile, so keep scene_cards.genre_profile equal to this value."},
+    "narrative_scale_profile": {
+      "type": "object",
+      "required": ["tier", "target_scenes", "act_count", "crack_compile_window_scenes"],
+      "properties": {
+        "tier": {"enum": ["anchor_novella", "short_novel_200_300p", "long_serial"]},
+        "target_scenes": {"type": "integer", "minimum": 1},
+        "target_pages": {"type": ["integer", "null"], "minimum": 1},
+        "act_count": {"type": "integer", "minimum": 1},
+        "chars_per_scene": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+        "crack_compile_window_scenes": {"type": "integer", "minimum": 1, "description": "Scenes compiled into one Crack segment. Expansion changes this value, not the package."}
+      },
+      "additionalProperties": true
+    },
+    "immutable_core_values": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+    "mutable_arc_axes": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+    "style_template_id": {"type": "string", "minLength": 1, "description": "A template id registered in Ring 0 or Ring 1 template profiles."},
+    "nlm_vault": {
+      "type": "object",
+      "required": ["notebook_alias", "manifest_path", "allow_public_share"],
+      "properties": {
+        "notebook_alias": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
+        "manifest_path": {"type": "string"},
+        "allow_public_share": {"const": false}
+      },
+      "additionalProperties": false
+    },
+    "stage_locations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["location_id", "layout_json_path", "blend_path"],
+        "properties": {
+          "location_id": {"type": "string", "minLength": 1},
+          "layout_json_path": {"type": "string"},
+          "blend_path": {"type": "string"}
+        }
+      }
+    },
+    "visual_matrix_policy": {
+      "type": "object",
+      "required": ["zero_expression_clones", "block_ratios", "first_batch_canary_cap"],
+      "properties": {
+        "zero_expression_clones": {"const": true},
+        "block_ratios": {
+          "type": "object",
+          "required": ["A_state_change_dense", "B_narrative_turns_2p", "C_stage_prop_inserts"],
+          "properties": {
+            "A_state_change_dense": {"type": "number", "minimum": 0, "maximum": 1},
+            "B_narrative_turns_2p": {"type": "number", "minimum": 0, "maximum": 1},
+            "C_stage_prop_inserts": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "block_ratio_tolerance": {"type": "number", "minimum": 0, "maximum": 0.5, "default": 0.10},
+        "first_batch_canary_cap": {"type": "integer", "minimum": 1},
+        "first_batch_min_cuts": {"type": "integer", "minimum": 1},
+        "first_batch_min_yield": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "protected_lorebook_page_ids": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+      "description": "Notion pages this work adds to the rig's protected list. Archive plans skip them."
+    },
+    "protected_titles": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Notion page titles this work adds to the rig's protected titles. Archive plans skip pages whose title contains one."
+    },
+    "rights_policy": {
+      "type": "object",
+      "description": "Additive bans only. Track rules come from misen.rig.rights_policy (Ring 0 strict default, Ring 1 override).",
+      "properties": {
+        "banned_models": {"type": "array", "items": {"type": "string", "minLength": 1},
+          "description": "Model names blocked on every track for this work (separators folded)."}
+      },
+      "additionalProperties": false
+    },
+    "assets": {
+      "type": "array",
+      "description": "Optional rights ledger consumed by misen crack preflight --release-manifest.",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"enum": ["lora", "checkpoint", "font", "model_3d", "texture", "template", "image", "audio", "other"]},
+          "license": {"type": "string", "description": "Empty or absent = unrecorded; the track policy decides."},
+          "commercial_use": {"type": "boolean"},
+          "explicit_non_commercial": {"type": "boolean"},
+          "provenance": {"type": "string"},
+          "sha256": {"type": "string"}
+        }
+      }
+    },
+    "showcase": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "public": {"type": "boolean"},
+        "delivery_mode": {"enum": ["internal_native", "external_cdn"]}
+      }
+    },
+    "craft_thresholds_path": {"type": "string", "description": "Golden-calibrated overrides for misen prose (--thresholds-json)."}
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "schema_version": "project_manifest/1",
+      "work_slug": "lighthouse-logbook",
+      "title": "등대 일지의 빈칸",
+      "genre_promise": "서로 숨긴 한 줄 때문에 같은 밤을 다르게 기억하는 두 등대지기가 매번 대가를 치르는 해안 미스터리",
+      "release_track": "track_b_original_unreleased",
+      "genre_profile": "thriller",
+      "narrative_scale_profile": {
+        "tier": "anchor_novella",
+        "target_scenes": 12,
+        "target_pages": null,
+        "act_count": 4,
+        "chars_per_scene": [1500, 4200],
+        "crack_compile_window_scenes": 2
+      },
+      "immutable_core_values": ["불빛은 어떤 밤에도 끄지 않는다", "일지의 시각은 고쳐 쓰지 않는다"],
+      "mutable_arc_axes": ["혼자 책임지려는 습관", "섬 주민과의 임시 동맹"],
+      "style_template_id": "T1",
+      "nlm_vault": {"notebook_alias": "lighthouse-logbook", "manifest_path": "nlm_manifest.json", "allow_public_share": false},
+      "stage_locations": [
+        {"location_id": "loc01_lamp_room", "layout_json_path": "stage/loc01_lamp_room/layout.json", "blend_path": "stage/loc01_lamp_room/stage.blend"}
+      ],
+      "visual_matrix_policy": {
+        "zero_expression_clones": true,
+        "block_ratios": {"A_state_change_dense": 0.65, "B_narrative_turns_2p": 0.20, "C_stage_prop_inserts": 0.15},
+        "block_ratio_tolerance": 0.10,
+        "first_batch_canary_cap": 25,
+        "first_batch_min_cuts": 20
+      },
+      "protected_lorebook_page_ids": ["00000000-0000-4000-8000-000000000001"],
+      "protected_titles": ["Lorebook"],
+      "rights_policy": {"banned_models": ["hunyuan3d"]},
+      "assets": [
+        {"id": "desk_glb", "kind": "model_3d", "license": "MIT", "commercial_use": true, "provenance": "generated mesh"},
+        {"id": "serif_font", "kind": "font", "license": "OFL-1.1", "commercial_use": true}
+      ],
+      "showcase": {"enabled": false, "public": false, "delivery_mode": "internal_native"},
+      "craft_thresholds_path": "craft_thresholds.json"
+    }
+  ]
+}

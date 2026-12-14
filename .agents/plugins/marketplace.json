@@ -1,0 +1,15 @@
+{
+  "name": "misen",
+  "interface": {
+    "displayName": "misen",
+    "description": "Mise-en-scene studio: contract-gated prose and scene art production."
+  },
+  "plugins": [
+    {
+      "name": "misen",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

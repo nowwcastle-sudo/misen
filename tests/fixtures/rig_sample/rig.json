@@ -1,0 +1,8 @@
+{
+  "schema": "misen_rig/1",
+  "schema_version": "1.0",
+  "python": {"visual": null},
+  "typeset": {"font_paths": {}},
+  "judge": {"runner": "cmd", "model": "fixture-judge", "max_judge_calls_per_beat": 4},
+  "required_template_ids": ["FX1"]
+}

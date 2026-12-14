@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""Release verifier: one JSON report, exit 1 when any check fails.
+
+Checks: version parity across the package, manifests, marketplaces and pyproject; byte parity of the three skill
+launchers and of every LICENSE copy; generated agent files against the role documents; SKILL.md size limits;
+marketplace sources; broken relative Markdown links; commented-out code and history narrative; tracked bytecode;
+forbidden harness hooks; and, with ``--wheel``, a build plus clean-venv smoke run.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tokenize
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL_NAMES = ("misen-canon", "misen-prose", "misen-scene")
+SKILL_MIN_LINES, SKILL_MAX_LINES, SKILL_MAX_CHARS = 70, 95, 4200
+SKIP_DIRS = frozenset({".git", "__pycache__", "dist", "build", "release", ".misen-vault", "node_modules", ".venv",
+                       "venv", ".pytest_cache", ".mypy_cache"})
+TEXT_SUFFIXES = frozenset({".py", ".md", ".json", ".toml", ".yml", ".yaml", ".sh", ".ps1", ".txt", ".cfg", ".ini"})
+TEXT_NAMES = frozenset({"pre-commit", ".gitignore", ".gitattributes"})
+CODE_SUFFIXES = frozenset({".py"})
+DIRECTIVE_RE = re.compile(r"^\s*(?:noqa|type|pragma|pylint|fmt|isort|mypy|ruff|flake8|nosec|coding|-\*-)\b", re.I)
+STATEMENT_NODES = (ast.Assign, ast.AugAssign, ast.Import, ast.ImportFrom, ast.Return, ast.Raise, ast.Assert,
+                   ast.Delete, ast.If, ast.For, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                   ast.With, ast.Try)
+LINK_RE = re.compile(r"(?<!!)\[[^\]\n]*\]\((?P<target><[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+def _words(*parts: str) -> str:
+    return "".join(parts)
+
+
+# The patterns are assembled from fragments so this file does not contain the words it forbids.
+HISTORY_PATTERNS = (
+    ("history word", re.compile(r"(?i)\b(?:" + "|".join([
+        _words("leg", "acy"), _words("depre", "cated?"), _words("wa", "ves?"),
+        _words("kept for ", "compat(?:ibility)?"), _words("backward", "s?[- ]", "compat(?:ible|ibility)?"),
+        _words("for", "merly"), _words("renamed ", "from")]) + r")\b")),
+    ("version narrative", re.compile(r"(?i)\b(?:" + "|".join([_words("ol", "d"), _words("prev", "ious(?:ly)?"),
+                                                           "earlier", "former", "prior"])
+                                     + r")\s+(?:version|release|behaviou?r|implementation|name|format|schema|api|"
+                                       r"code|alias|way|approach)s?\b")),
+    ("dated approval aside", re.compile(_words(r"(?i)^(?=.*\bowner[- ]", "approved\\b)(?=.*\\b\\d{4}-\\d{2}-\\d{2}\\b)"))),
+    ("version tag", re.compile(r"(?<![A-Za-z0-9@])_?v[4579](?![0-9.])")),
+    ("issue reference", re.compile("#" + r"13(?!\d)")),
+    ("korean history word", re.compile("\uad6c\ubc84\uc804|\uc61b|\ub808\uac70\uc2dc")),
+)
+HARNESS_WORD = re.compile(_words("(?i)live", "2d"))
+ALIAS_START_RE = re.compile(r"^\s*[A-Z_]*ALIAS[A-Z_]*\s*(?::[^=]+)?=\s*[\{\(\[]")
+ALIAS_LINE_RE = re.compile(_words(r"ALIAS|add_argument\(.*--v", "5|compat[_-]v", "5"), re.I)
+CALL_START_RE = re.compile(r"[A-Za-z_][\w.]*\(")
+
+
+class Report:
+    def __init__(self) -> None:
+        self.checks: dict[str, dict] = {}
+        self.errors: list[dict] = []
+        self.warnings: list[dict] = []
+
+    def check(self, name: str) -> "Check":
+        return Check(self, name)
+
+    def as_json(self) -> dict:
+        return {"ok": not self.errors, "error_count": len(self.errors), "errors": self.errors,
+                "warnings": self.warnings, "checks": self.checks}
+
+
+class Check:
+    def __init__(self, report: Report, name: str) -> None:
+        self.report, self.name, self.failed = report, name, 0
+
+    def error(self, message: str, path: str | None = None, line: int | None = None) -> None:
+        self.failed += 1
+        self.report.errors.append({"check": self.name, "message": message, "path": path, "line": line})
+
+    def warn(self, message: str, path: str | None = None) -> None:
+        self.report.warnings.append({"check": self.name, "message": message, "path": path})
+
+    def done(self, **detail: object) -> None:
+        self.report.checks[self.name] = {"ok": self.failed == 0, "errors": self.failed, **detail}
+
+
+def rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
+def read_json(path: Path, check: Check):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        check.error("file is missing", rel(path))
+    except (OSError, ValueError) as exc:
+        check.error(f"not valid JSON: {exc}", rel(path))
+    return None
+
+
+def iter_files(suffixes=TEXT_SUFFIXES, names=TEXT_NAMES):
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info"))
+        for file in sorted(files):
+            path = Path(folder, file)
+            if path.suffix.lower() in suffixes or file in names:
+                yield path
+
+
+def read_text(path: Path) -> str | None:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:8192]:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def package_version() -> str | None:
+    text = (ROOT / "misen" / "__init__.py").read_text(encoding="utf-8")
+    found = re.search(r"^__version__\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+    return found.group(1) if found else None
+
+
+def pyproject_version(path: Path) -> tuple[str | None, bool]:
+    """Return (static version, version is read dynamically from the package)."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+
+        data = tomllib.loads(text)
+    except ImportError:
+        found = re.search(r"^version\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+        dynamic = bool(re.search(r"^dynamic\s*=\s*\[[^\]]*version", text, re.M))
+        return (found.group(1) if found else None), dynamic
+    project = data.get("project", {})
+    return project.get("version"), "version" in project.get("dynamic", [])
+
+
+def versions_in(value, found: list[tuple[str, str]], where: str) -> None:
+    if isinstance(value, dict):
+        if isinstance(value.get("version"), str):
+            found.append((where, value["version"]))
+        for key, item in value.items():
+            if isinstance(item, (dict, list)):
+                versions_in(item, found, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            versions_in(item, found, f"{where}[{index}]")
+
+
+def check_versions(report: Report) -> None:
+    check = report.check("version_parity")
+    expected = package_version() if (ROOT / "misen" / "__init__.py").is_file() else None
+    if expected is None:
+        check.error("misen/__init__.py has no __version__", "misen/__init__.py")
+    seen: dict[str, list[str]] = {}
+    manifests = ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json",
+                 ".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
+    for name in manifests:
+        data = read_json(ROOT / name, check)
+        if data is None:
+            continue
+        found: list[tuple[str, str]] = []
+        versions_in(data, found, "$")
+        if not found and name.endswith("marketplace.json"):
+            check.warn("marketplace entries carry no version; parity checked on the manifests", name)
+        elif not found:
+            check.error("no version field", name)
+        for where, version in found:
+            seen.setdefault(version, []).append(f"{name}{where[1:]}")
+            if expected and version != expected:
+                check.error(f"version {version} != package version {expected} at {where}", name)
+    pyproject = ROOT / "pyproject.toml"
+    if not pyproject.is_file():
+        check.error("file is missing", "pyproject.toml")
+    else:
+        static, dynamic = pyproject_version(pyproject)
+        if static is not None:
+            seen.setdefault(static, []).append("pyproject.toml")
+            if expected and static != expected:
+                check.error(f"version {static} != package version {expected}", "pyproject.toml")
+        elif not dynamic:
+            check.error("pyproject.toml declares no version", "pyproject.toml")
+    check.done(version=expected, seen={k: v for k, v in seen.items()})
+
+
+def check_launchers(report: Report) -> None:
+    check = report.check("launcher_parity")
+    digests: dict[str, list[str]] = {}
+    for skill in SKILL_NAMES:
+        path = ROOT / "skills" / skill / "scripts" / "misen.py"
+        if not path.is_file():
+            check.error("launcher is missing", rel(path))
+            continue
+        digests.setdefault(hashlib.sha256(path.read_bytes()).hexdigest(), []).append(skill)
+    if len(digests) > 1:
+        check.error("skill launchers are not byte-identical: " + " | ".join(",".join(v) for v in digests.values()),
+                    "skills/*/scripts/misen.py")
+    check.done(groups=list(digests.values()))
+
+
+def check_licenses(report: Report) -> None:
+    check = report.check("license_parity")
+    root_license = ROOT / "LICENSE"
+    if not root_license.is_file():
+        check.error("file is missing", "LICENSE")
+        check.done()
+        return
+    for skill in SKILL_NAMES:
+        path = ROOT / "skills" / skill / "LICENSE"
+        if not path.is_file():
+            check.error("file is missing", rel(path))
+        elif path.read_bytes() != root_license.read_bytes():
+            check.error("differs from the root LICENSE", rel(path))
+    check.done()
+
+
+def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    if not text.startswith("---\n"):
+        return {}, text
+    head, sep, body = text[4:].partition("\n---\n")
+    meta = {}
+    for line in head.splitlines():
+        key, colon, value = line.partition(":")
+        if colon:
+            meta[key.strip()] = value.strip()
+    return meta, body.lstrip("\n")
+
+
+def check_agents(report: Report) -> None:
+    check = report.check("agents_parity")
+    env = dict(os.environ, MISEN_ROOT=str(ROOT), PYTHONPATH=os.pathsep.join(filter(None, [str(ROOT),
+                                                                              os.environ.get("PYTHONPATH")])))
+    env.pop("MISEN_HOME", None)
+    proc = subprocess.run([sys.executable, "-m", "misen", "protocol", "agents", "--check"], cwd=ROOT, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode == 0:
+        check.done(method="misen protocol agents --check")
+        return
+    unsupported = proc.returncode == 2 and re.search(r"invalid choice|unrecognized|unknown|not available",
+                                                     proc.stderr + proc.stdout, re.I)
+    if not unsupported:
+        detail = (proc.stdout.strip() or proc.stderr.strip())[-400:]
+        check.error(f"misen protocol agents --check failed (exit {proc.returncode}): {detail}", "agents")
+        check.done(method="misen protocol agents --check")
+        return
+    roles_dir, agents_dir = ROOT / "misen" / "roles", ROOT / "agents"
+    roles = {p.stem: p for p in sorted(roles_dir.glob("*.md")) if p.stem != "showrunner"}
+    agents = {p.stem: p for p in sorted(agents_dir.glob("*.md"))}
+    for name in sorted(set(roles) - set(agents)):
+        check.error("role has no agent file", f"agents/{name}.md")
+    for name in sorted(set(agents) - set(roles)):
+        check.error("agent file has no role document", rel(agents[name]))
+    for name in sorted(set(roles) & set(agents)):
+        _, role_body = split_frontmatter(roles[name].read_text(encoding="utf-8").replace("\r\n", "\n"))
+        meta, agent_body = split_frontmatter(agents[name].read_text(encoding="utf-8").replace("\r\n", "\n"))
+        if meta.get("name") != name:
+            check.error(f"frontmatter name {meta.get('name')!r} != {name!r}", rel(agents[name]))
+        if role_body.strip() not in agent_body:
+            check.error("body does not contain the role document", rel(agents[name]))
+    check.done(method="frontmatter and body comparison")
+
+
+def check_skill_sizes(report: Report) -> None:
+    check = report.check("skill_size")
+    sizes = {}
+    for skill in SKILL_NAMES:
+        path = ROOT / "skills" / skill / "SKILL.md"
+        if not path.is_file():
+            check.error("file is missing", rel(path))
+            continue
+        text = path.read_text(encoding="utf-8")
+        lines = len(text.splitlines())
+        sizes[skill] = {"lines": lines, "chars": len(text)}
+        if not SKILL_MIN_LINES <= lines <= SKILL_MAX_LINES:
+            check.error(f"{lines} lines; allowed {SKILL_MIN_LINES}..{SKILL_MAX_LINES}", rel(path))
+        if len(text) >= SKILL_MAX_CHARS:
+            check.error(f"{len(text)} chars; must be under {SKILL_MAX_CHARS}", rel(path))
+    check.done(sizes=sizes)
+
+
+def check_marketplaces(report: Report) -> None:
+    check = report.check("marketplace_source")
+    claude = read_json(ROOT / ".claude-plugin" / "marketplace.json", check)
+    if isinstance(claude, dict):
+        plugins = claude.get("plugins")
+        if not isinstance(plugins, list) or not plugins:
+            check.error("no plugins listed", ".claude-plugin/marketplace.json")
+        for entry in plugins or []:
+            if entry.get("source") != "./":
+                check.error(f"source must be \"./\", got {entry.get('source')!r}", ".claude-plugin/marketplace.json")
+    codex_path = ROOT / ".agents" / "plugins" / "marketplace.json"
+    codex = read_json(codex_path, check)
+    if isinstance(codex, dict):
+        for entry in codex.get("plugins") or []:
+            source = entry.get("source")
+            if not (isinstance(source, dict) and source.get("path") == "./") and source != "./":
+                check.error(f"source must point at \"./\", got {source!r}", rel(codex_path))
+    for name in ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+        data = read_json(ROOT / name, check)
+        if isinstance(data, dict) and "hooks" in data:
+            check.error("plugin manifests must not declare hooks", name)
+    check.done()
+
+
+def check_links(report: Report) -> None:
+    check = report.check("markdown_links")
+    count = 0
+    for path in iter_files(suffixes={".md"}, names=frozenset()):
+        text = read_text(path)
+        if text is None:
+            continue
+        fenced = False
+        for number, line in enumerate(text.splitlines(), start=1):
+            if FENCE_RE.match(line):
+                fenced = not fenced
+                continue
+            if fenced:
+                continue
+            for match in LINK_RE.finditer(re.sub(r"`[^`\n]*`", "", line)):
+                target = match.group("target").strip("<>")
+                if re.match(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|#|//)", target):
+                    continue
+                count += 1
+                destination = (path.parent / target.split("#", 1)[0].split("?", 1)[0]).resolve()
+                if not destination.exists():
+                    check.error(f"broken link {target!r}", rel(path), number)
+    check.done(links_checked=count)
+
+
+def comment_blocks(source: str) -> list[tuple[int, list[str], bool]]:
+    """Comment runs as (first line, lines without the marker, trailing). Trailing comments follow code."""
+    blocks: list[tuple[int, list[str], bool]] = []
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return blocks
+    previous_line = -2
+    for token in tokens:
+        if token.type != tokenize.COMMENT:
+            continue
+        row = token.start[0]
+        trailing = bool(token.line[:token.start[1]].strip())
+        text = token.string[1:]
+        text = text[1:] if text.startswith(" ") else text
+        if not trailing and blocks and not blocks[-1][2] and row == previous_line + 1:
+            blocks[-1][1].append(text)
+        else:
+            blocks.append((row, [text], trailing))
+        previous_line = row
+    return blocks
+
+
+def is_code(text: str) -> bool:
+    if DIRECTIVE_RE.match(text) or not text.strip():
+        return False
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, STATEMENT_NODES):
+            return True
+        if isinstance(node, ast.AnnAssign) and not DIRECTIVE_RE.match(text):
+            return True
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and CALL_START_RE.match(text.strip()):
+            return True
+    return False
+
+
+def commented_out_code(source: str) -> list[int]:
+    found = []
+    for row, lines, trailing in comment_blocks(source):
+        joined = "\n".join(lines)
+        if trailing:
+            hit = is_code(joined)
+        else:
+            hit = is_code(joined) or any(is_code(line) for line in lines)
+        if hit:
+            found.append(row)
+    return found
+
+
+def alias_lines(lines: list[str]) -> set[int]:
+    """Line numbers inside plain parser alias tables, where read-compatible names may appear as keys."""
+    allowed: set[int] = set()
+    depth, active = 0, False
+    for number, line in enumerate(lines, start=1):
+        if not active and ALIAS_START_RE.match(line):
+            active, depth = True, 0
+        if active:
+            allowed.add(number)
+            depth += sum(line.count(c) for c in "{([") - sum(line.count(c) for c in "})]")
+            if depth <= 0:
+                active = False
+        elif ALIAS_LINE_RE.search(line):
+            allowed.add(number)
+    return allowed
+
+
+def check_clean_code(report: Report) -> None:
+    check = report.check("clean_code")
+    scanned = 0
+    for path in iter_files():
+        text = read_text(path)
+        if text is None:
+            continue
+        scanned += 1
+        lines = text.splitlines()
+        if path.suffix in CODE_SUFFIXES:
+            for row in commented_out_code(text):
+                check.error("commented-out code", rel(path), row)
+        allowed = alias_lines(lines)
+        for number, line in enumerate(lines, start=1):
+            if HARNESS_WORD.search(line):
+                check.error("forbidden reference", rel(path), number)
+            if number in allowed:
+                continue
+            for label, pattern in HISTORY_PATTERNS:
+                if pattern.search(line):
+                    check.error(f"{label}", rel(path), number)
+                    break
+    check.done(files_scanned=scanned)
+
+
+def git_lines(*args: str) -> list[str] | None:
+    try:
+        proc = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    return [p.decode("utf-8", "replace") for p in proc.stdout.split(b"\0") if p]
+
+
+def check_repo_hygiene(report: Report) -> None:
+    check = report.check("repo_hygiene")
+    ignore = ROOT / ".gitignore"
+    ignored = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
+    if not ignore.is_file():
+        check.error("file is missing", ".gitignore")
+    for needed in ("__pycache__/", "*.pyc", ".misen-vault/"):
+        if needed not in ignored.splitlines():
+            check.error(f".gitignore does not list {needed}", ".gitignore")
+    tracked = git_lines("ls-files", "-z")
+    if tracked is not None:
+        for name in tracked:
+            if "__pycache__" in name or name.endswith((".pyc", ".pyo")):
+                check.error("bytecode is tracked", name)
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        if "hooks.json" in files:
+            check.error("hooks.json must not ship", rel(Path(folder, "hooks.json")))
+    hook = ROOT / ".githooks" / "pre-commit"
+    if not hook.is_file():
+        check.error("file is missing", ".githooks/pre-commit")
+    check.done(tracked_files=None if tracked is None else len(tracked))
+
+
+def run(argv, **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", **kwargs)
+
+
+def check_wheel(report: Report) -> None:
+    check = report.check("wheel_smoke")
+    with tempfile.TemporaryDirectory(prefix="misen_wheel_") as tmp:
+        work = Path(tmp)
+        source = work / "src"
+        shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist", "build", "*.egg-info",
+                                                                     ".misen-vault", "release"))
+        wheels = work / "wheels"
+        build = run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(wheels), "-q"], cwd=source)
+        files = sorted(wheels.glob("misen-*.whl"))
+        if build.returncode != 0 or not files:
+            check.error("wheel build failed: " + (build.stderr.strip() or build.stdout.strip())[-400:], "pyproject.toml")
+            check.done()
+            return
+        import zipfile
+
+        with zipfile.ZipFile(files[0]) as archive:
+            names = archive.namelist()
+        for needed in ("misen/profiles/genres.json", "misen/roles/showrunner.md",
+                       "misen/profiles/schemas/verdict.schema.json", "misen/workers/blender_5pass_worker.py"):
+            if needed not in names:
+                check.error(f"wheel lacks package data {needed}", files[0].name)
+        venv = work / "venv"
+        made = run([sys.executable, "-m", "venv", str(venv)])
+        python = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+        if made.returncode != 0 or not python.is_file():
+            check.error("venv creation failed: " + made.stderr.strip()[-300:])
+            check.done()
+            return
+        installed = run([str(python), "-m", "pip", "install", "--no-deps", "-q", str(files[0])])
+        if installed.returncode != 0:
+            check.error("wheel install failed: " + installed.stderr.strip()[-300:])
+            check.done()
+            return
+        neutral = work / "cwd"
+        neutral.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "MISEN_ROOT", "MISEN_HOME")}
+        env["MISEN_HOME"] = str(work / "home")
+        for argv in (["protocol", "show", "showrunner"], ["rig", "doctor", "--json"], ["prose", "explain-thresholds"]):
+            result = run([str(python), "-m", "misen", *argv], cwd=neutral, env=env)
+            if result.returncode != 0 or not result.stdout.strip():
+                check.error(f"misen {' '.join(argv)} failed (exit {result.returncode}): "
+                            f"{(result.stderr or result.stdout).strip()[-300:]}")
+        for skill in SKILL_NAMES:
+            launcher = ROOT / "skills" / skill / "scripts" / "misen.py"
+            if launcher.is_file():
+                result = run([str(python), str(launcher), "--version"], cwd=neutral, env=env)
+                if result.returncode != 0 or "misen" not in result.stdout:
+                    check.error(f"launcher of {skill} failed (exit {result.returncode})", rel(launcher))
+    check.done(wheel=files[0].name if files else None)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--wheel", action="store_true", help="also build a wheel and smoke-test it in a clean venv")
+    parser.add_argument("--out", help="also write the JSON report to this file")
+    args = parser.parse_args(argv)
+    report = Report()
+    steps = [check_versions, check_launchers, check_licenses, check_agents, check_skill_sizes, check_marketplaces,
+             check_links, check_clean_code, check_repo_hygiene]
+    if args.wheel:
+        steps.append(check_wheel)
+    for step in steps:
+        try:
+            step(report)
+        except Exception as exc:  # a crashing check is a failed check, not a crashed verifier
+            report.errors.append({"check": step.__name__, "message": f"{type(exc).__name__}: {exc}", "path": None,
+                                  "line": None})
+    result = report.as_json()
+    text = json.dumps(result, ensure_ascii=False, indent=2)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

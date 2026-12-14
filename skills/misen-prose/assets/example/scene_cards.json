@@ -1,0 +1,348 @@
+{
+ "schema": "scene_cards/1",
+ "mode": "dual",
+ "genre_profile": "thriller",
+ "premise": "폭풍 전야, 등대 견습생이 일지의 빈칸을 메우려다 자기 실수와 선장의 실수 중 무엇을 먼저 적을지 정해야 한다",
+ "controlling_idea": {
+  "value_shift": "체면 → 증언",
+  "because": "왜냐하면 비워 둔 일지가 새벽 배를 같은 물길로 보내기 때문에",
+  "final_choice": "자기 공백과 선장의 배 이름을 함께 적는다"
+ },
+ "immutable_core_values": [
+  "등명기를 끄지 않는다"
+ ],
+ "mutable_arc_axes": [
+  "곤란한 기록을 미룬다"
+ ],
+ "protagonist": {
+  "id": "P",
+  "name": "하람",
+  "mode": "novel_pc",
+  "weakness": {
+   "psych": "확인되지 않은 소리를 견디지 못한다",
+   "moral": "곤란하면 일지 칸을 비워 둔다"
+  },
+  "need": "본 것을 본 대로 적기",
+  "desire": "선장의 신임을 지키기",
+  "levers": [
+   "등대 열쇠",
+   "선장에게 진 뱃삯"
+  ]
+ },
+ "cast": [
+  {
+   "id": "P",
+   "name": "하람"
+  },
+  {
+   "id": "C1",
+   "name": "무진"
+  },
+  {
+   "id": "C2",
+   "name": "세영"
+  }
+ ],
+ "corners": [
+  {
+   "id": "C1",
+   "name": "무진",
+   "role": "main",
+   "value": "배와 선원이 먼저",
+   "attack_vector": "exploit",
+   "pressure_scenes": [
+    "S01",
+    "S02"
+   ],
+   "plan": "새벽 출항 전에 일지를 손에 넣는다",
+   "deadline": "만조"
+  },
+  {
+   "id": "C2",
+   "name": "세영",
+   "role": "second",
+   "value": "항만 질서",
+   "attack_vector": "tempt",
+   "pressure_scenes": [
+    "S01",
+    "S02"
+   ],
+   "plan": "첫 순찰 전에 기록 사본을 받는다",
+   "deadline": "첫 순찰 종"
+  },
+  {
+   "id": "C3",
+   "name": "갑수",
+   "role": "fake_ally",
+   "value": "정직",
+   "attack_vector": "indict",
+   "pressure_scenes": [
+    "S01",
+    "S02"
+   ],
+   "plan": "목격담을 세영에게 판다",
+   "deadline": "동틀 녘"
+  },
+  {
+   "id": "C4",
+   "name": "옥련",
+   "role": "mirror",
+   "value": "체면",
+   "attack_vector": "mirror",
+   "pressure_scenes": [
+    "S01",
+    "S02"
+   ],
+   "plan": "전임자로서 일지를 대신 채워 준다고 제안한다",
+   "deadline": "자정"
+  }
+ ],
+ "promises": [
+  {
+   "id": "PR1",
+   "type": "plot",
+   "opened": "S01",
+   "progress": [
+    "S02"
+   ],
+   "payoff": "S02",
+   "payoff_type": "carry"
+  }
+ ],
+ "ledger_tokens": [
+  "일지 빈칸"
+ ],
+ "scenes": [
+  {
+   "id": "S01",
+   "act": "기",
+   "kind": "scene+sequel",
+   "scope": "shared",
+   "location_id": "loc01_lamp_room",
+   "pov_anchor": "loc01_log_desk",
+   "props_used": [
+    "loc01_logbook"
+   ],
+   "props_in_reach": [
+    "loc01_logbook"
+   ],
+   "sightlines": [
+    [
+     "loc01_log_desk",
+     "loc01_window"
+    ]
+   ],
+   "exit_vectors": [
+    "loc01_hatch"
+   ],
+   "goal": "자정 종이 울리기 전에 일지 빈칸에 들어갈 배 이름을 확인한다",
+   "conflicts": [
+    "어젯밤 등명기 기록이 한 줄 비어 있다",
+    "무진이 젖은 밧줄을 먼저 내려놓는다",
+    "항만 신호가 출항 시각을 앞당긴다"
+   ],
+   "disaster": "yes_but",
+   "stakes_if_lost": "새벽 배가 같은 물길로 나간다",
+   "beats": {
+    "기": "비어 있는 일지 한 줄",
+    "승": "젖은 밧줄",
+    "전": "섬 방식이 아닌 매듭",
+    "결": "펜촉이 빈칸을 긁는다"
+   },
+   "causal_link_from_prev": null,
+   "sequel": {
+    "reaction": "펜촉으로 빈칸을 두 번 긁는다",
+    "dilemma": [
+     "무진의 배 이름을 적는다",
+     "뱃삯 빚을 지킨다"
+    ],
+    "decision": "회전 기록부부터 맞춰 보기로 한다"
+   },
+   "dialogue": {
+    "surface_topic": "출항 시각",
+    "under_topic": "누가 누구를 감싸는가",
+    "register": "realistic",
+    "taboo_terms": [
+     "충성",
+     "고발"
+    ],
+    "release_line": null,
+    "tactics": {
+     "하람": [
+      "떠보기",
+      "압박"
+     ],
+     "무진": [
+      "회피",
+      "화제 전환"
+     ]
+    }
+   },
+   "props": [
+    {
+     "id": "loc01_logbook",
+     "surface": "일지",
+     "role": "plant"
+    }
+   ],
+   "submerged_facts": [
+    {
+     "fact": "무진의 배가 어젯밤 암초를 긁었다",
+     "forbidden_surface_phrases": [
+      "암초",
+      "긁었"
+     ]
+    },
+    {
+     "fact": "하람은 어젯밤 등명기를 십 분 꺼 두었다",
+     "forbidden_surface_phrases": [
+      "불을 껐",
+      "십 분"
+     ]
+    }
+   ],
+   "ledger_tokens": [
+    "젖은 밧줄"
+   ],
+   "value": {
+    "axis": "신뢰",
+    "open": "+",
+    "close": "-"
+   },
+   "pressure_packet": {
+    "if_engage": "무진이 일지를 덮으려 손을 뻗는다",
+    "if_stall": "항만 신호가 한 번 더 울린다",
+    "if_leave": "무진의 배가 신호 없이 출항 준비를 한다",
+    "clock_delta": "+1"
+   },
+   "decision_fork": {
+    "situation": "자정 종이 울리기 직전",
+    "pressure_applied": "무진이 내려놓은 젖은 밧줄",
+    "options": [
+     "배 이름을 적는다",
+     "빈칸으로 둔다",
+     "일지를 들고 해치로 내려간다"
+    ],
+    "clock_delta": "+1",
+    "protagonist_choice_text": "하람은 빈칸에 무진의 배 이름을 적고 펜을 내려놓는다"
+   }
+  },
+  {
+   "id": "S02",
+   "act": "전",
+   "kind": "scene+sequel",
+   "scope": "shared",
+   "location_id": "loc01_lamp_room",
+   "pov_anchor": "loc01_log_desk",
+   "props_used": [
+    "loc01_logbook",
+    "loc01_rotation_log"
+   ],
+   "props_in_reach": [
+    "loc01_rotation_log"
+   ],
+   "sightlines": [
+    [
+     "loc01_log_desk",
+     "loc01_hatch"
+    ]
+   ],
+   "exit_vectors": [
+    "loc01_hatch"
+   ],
+   "goal": "첫 순찰 종 전에 세영에게 회전 기록부 사본을 넘길지 정한다",
+   "conflicts": [
+    "세영이 출항 명단을 먼저 내민다",
+    "무진이 해치 아래에서 기다린다",
+    "회전 기록부에도 같은 시각이 비어 있다"
+   ],
+   "disaster": "no_and_furthermore",
+   "stakes_if_lost": "뱃삯 빚이 항만 장부에 오른다",
+   "turning_point": "revelation",
+   "reread_changed_scene_id": "S01",
+   "causal_link_from_prev": "but",
+   "beats": {
+    "기": "세영의 출항 명단",
+    "승": "회전 기록부의 같은 빈칸",
+    "전": "매듭 그림이 하람의 것",
+    "결": "사본 모서리가 접힌다"
+   },
+   "sequel": {
+    "reaction": "사본 모서리를 엄지로 접는다",
+    "dilemma": [
+     "자기 공백을 적는다",
+     "무진의 배 이름만 적는다"
+    ],
+    "decision": "두 이름을 모두 적기로 하고 펜을 다시 든다"
+   },
+   "dialogue": {
+    "surface_topic": "출항 명단",
+    "under_topic": "누가 먼저 빈칸을 만들었나",
+    "register": "realistic",
+    "taboo_terms": [
+     "충성",
+     "고발"
+    ],
+    "release_line": null,
+    "tactics": {
+     "하람": [
+      "시험",
+      "침묵"
+     ],
+     "세영": [
+      "미끼",
+      "조건 변경"
+     ]
+    }
+   },
+   "props": [
+    {
+     "id": "loc01_rotation_log",
+     "surface": "회전 기록부",
+     "role": "payoff"
+    }
+   ],
+   "submerged_facts": [
+    {
+     "fact": "세영은 이미 무진의 배를 출항 금지 명단에 올렸다",
+     "forbidden_surface_phrases": [
+      "출항 금지",
+      "명단에 올렸"
+     ]
+    },
+    {
+     "fact": "매듭은 하람이 어젯밤 등명기 손잡이에 묶은 것이다",
+     "forbidden_surface_phrases": [
+      "내가 묶",
+      "제가 묶"
+     ]
+    }
+   ],
+   "ledger_tokens": [
+    "회전 기록부"
+   ],
+   "value": {
+    "axis": "신뢰",
+    "open": "-",
+    "close": "+"
+   },
+   "pressure_packet": {
+    "if_engage": "세영이 사본을 받아 들고 해치로 내려간다",
+    "if_stall": "등명기 회전이 한 번 더 멈칫한다",
+    "if_leave": "무진의 배가 신호 없이 출항한다",
+    "clock_delta": "+1"
+   },
+   "decision_fork": {
+    "situation": "첫 순찰 종이 울리기 직전",
+    "pressure_applied": "세영이 내민 출항 명단",
+    "options": [
+     "사본을 넘긴다",
+     "사본을 찢는다",
+     "해치로 내려가 무진을 부른다"
+    ],
+    "clock_delta": "+1",
+    "protagonist_choice_text": "하람은 회전 기록부 사본을 세영의 손에 쥐여 준다"
+   }
+  }
+ ]
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "misen",
+  "version": "1.0.0",
+  "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature.",
+  "author": {
+    "name": "misen contributors"
+  },
+  "license": "MIT",
+  "keywords": ["fiction", "prose", "scene", "canon", "gate", "ledger"],
+  "extensions": {
+    "com.openai": {
+      "skills": ["./skills/misen-canon", "./skills/misen-prose", "./skills/misen-scene"],
+      "release_version": "1.0.0"
+    }
+  }
+}
