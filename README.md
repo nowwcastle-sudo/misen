@@ -90,6 +90,7 @@ Ring 0 (this repository) holds code, schemas, generic profiles and strict defaul
 
 - [GLOSSARY.md](GLOSSARY.md): shared domain language
 - [docs/adr](docs/adr): architecture decisions
+- [docs/FOLLOWUP.md](docs/FOLLOWUP.md): v1.0.x follow-up backlog
 - [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - Issues and security reports: <https://github.com/nowwcastle-sudo/misen/issues>
 - [README.ko.md](README.ko.md): Korean overview

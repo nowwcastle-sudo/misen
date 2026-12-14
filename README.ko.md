@@ -97,6 +97,7 @@ Ring 0(이 저장소)에는 코드, 스키마, 일반 프로필, 엄격한 기�
 
 - [GLOSSARY.md](GLOSSARY.md): 공용 도메인 용어
 - [docs/adr](docs/adr): 설계 결정
+- [docs/FOLLOWUP.md](docs/FOLLOWUP.md): v1.0.x 후속 작업 목록
 - [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - [README.md](README.md): 영문 개요
 
