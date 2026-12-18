@@ -11,7 +11,7 @@ Run `python "<skill_dir>/scripts/misen.py" scene <command>` (`<skill_dir>`: this
 ## Terms (defined here only)
 
 - Ring 0: shipped defaults. Ring 1: a private rig over them.
-- Track A: public growth work. Track B: original unreleased work. external_novel_webtoon: external serial.
+- Track A: public growth. Track B: original unreleased. external_novel_webtoon: external serial.
 - gate_a: cover plus first 16 cuts; gate_b: the rest, opens when all gate_a cuts pass.
 - Stage-0: 6 owner-approved cuts of one template, the QA baseline.
 - Signed plate: 3D background bound by hash to its stage manifest.
@@ -19,17 +19,19 @@ Run `python "<skill_dir>/scripts/misen.py" scene <command>` (`<skill_dir>`: this
 
 ## Before touching anything
 
-1. Hand under 8% of frame height? Recompose; no seed or inpaint fixes it.
-2. Stage-0 baseline for this template? None: first-run path, never a pass.
-3. Does the cut read at 360 px wide with the right 17% covered by UI?
-4. Track B or unreleased? Nothing leaves the machine; unrecorded or non-commercial assets block.
-5. Master or delivery file? Lettering goes only on the delivery file.
+1. Style picked by the owner from samples? No: `style-audition.md` first.
+2. Hand under 8% of frame height? Recompose; no seed or inpaint fixes it.
+3. Stage-0 baseline for this template? None: first-run path, never a pass.
+4. Does the cut read at 360 px wide with the right 17% covered by UI?
+5. Track B or unreleased? Nothing leaves the machine; unrecorded or non-commercial assets block.
+6. Master or delivery file? Lettering goes only on the delivery file.
 
 ## Route
 
 | Task | Command | MANDATORY: read all of `references/<file>` |
 |---|---|---|
 | First render of a session | `preflight` | none (prints fixes) |
+| No style picked yet | `template-show`, `studio` | `style-audition.md` |
 | Prompt tidy-up, profile | `canon`, `prompt-lint`, `template-show` | `anima-prompts.md` |
 | Character drift | `prompt-lint --identity-lock` | `consistency.md` |
 | Graph conflicts, custom nodes | `guard` | `graph-guards.md` |
@@ -40,7 +42,7 @@ Run `python "<skill_dir>/scripts/misen.py" scene <command>` (`<skill_dir>`: this
 | Title, bubbles, delivery file | `typeset`, `encode-webp` | `typesetting-and-delivery.md` |
 | Render, batch, GPU, training | `plan`, `studio`, `colab` | `colab-and-batch.md` |
 
-Load only the row's file (plus `commands.md` for lookups); do NOT load any other (no `qa.md` for a prompt fix, no `rights-and-licensing.md` before shipping).
+Load only the row's file (plus `commands.md` for lookups); do NOT load any other.
 
 ## Decision tree: a bad cut
 
@@ -58,7 +60,7 @@ Load only the row's file (plus `commands.md` for lookups); do NOT load any other
 python "<skill_dir>/scripts/misen.py" scene qa --image out/cut_07.png --kind card --gate-1a --relative-baseline stage0/baseline.json
 ~~~
 
-Exit 0 pass, 1 defect, 2 input error; 3 only for pending evidence (`qa`) or ComfyUI unreachable (`studio`).
+Exit 0 pass, 1 defect, 2 input error, 3 pending evidence or no ComfyUI.
 
 ## NEVER (cross-cutting; references point here)
 

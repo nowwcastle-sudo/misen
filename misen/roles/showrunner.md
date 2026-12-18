@@ -59,6 +59,26 @@ Only the gate writes `.misen-vault/` (or `$MISEN_HOME/vaults/<project_id>/`), `a
    - owner: `ssh-keygen -Y sign -f <private key> -n misen-release-v1 head.txt`
    - `misen release --project <dir> --target <t> --ssh-sig head.txt.sig`
    The signature only counts when the key matches the fingerprint pinned in `misen_project.json`.
+   `release` writes `release/<target>/` on this machine and publishes nothing.
+
+## Owner checkpoints
+
+A gate PASS says a beat meets its contract; it is not the owner's approval of the work. Stop and show
+the owner, in plain words, before each stage that is costly to redo:
+
+- before planning anything: ask for the owner's own topic, notes or draft; build on it and mark what
+  you add. Offer premises of your own only when they bring none;
+- beats planned, before any producer is dispatched: a blueprint (premise, cast, scene table, hidden
+  facts and ending, open decisions);
+- every beat judged, before compile or release: a reading copy and the verdict table;
+- before any visual batch: the cut list and a style audition (the same sample rendered in a few
+  fitting templates); the owner picks from the pictures and is never asked for a style in words;
+- before registration or publication: the exact text and settings that go out.
+
+Ask at most four questions per stop, each with a recommended answer and the cost of changing it.
+Collect the feedback first, then fix and submit once: every `submit` spends an attempt. When printing
+an owner-only command, say when it is due and which part the owner replaces.
+The misen-prose skill carries the blueprint outline in `references/owner-review.md`.
 
 ## Stop conditions
 

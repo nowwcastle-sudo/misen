@@ -55,6 +55,68 @@ class ManifestTests(MisenTestCase):
         for name in SKILLS:
             self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file(), name)
 
+    def test_every_reference_a_skill_names_exists(self) -> None:
+        for name in SKILLS:
+            folder = ROOT / "skills" / name
+            text = (folder / "SKILL.md").read_text(encoding="utf-8")
+            for reference in sorted(set(re.findall(r"`(?:references/)?([a-z0-9-]+\.md)`", text))):
+                self.assertTrue((folder / "references" / reference).is_file(), f"{name}: {reference}")
+
+    def test_the_length_is_asked_before_any_card(self) -> None:
+        prose = ROOT / "skills" / "misen-prose"
+        router = (prose / "SKILL.md").read_text(encoding="utf-8").split("## Router")[1].split("## 1 Cards")[0]
+        self.assertIn("How long?", router)
+        schema = read_json(ROOT / "misen" / "profiles" / "schemas" / "project_manifest.schema.json")
+        tiers = schema["properties"]["narrative_scale_profile"]["properties"]["tier"]["enum"]
+        cards = (prose / "references" / "cards-and-stage.md").read_text(encoding="utf-8")
+        scale = cards.split("## Scale")[1].split("\n## ")[0]
+        for tier in tiers:
+            self.assertIn(f"`{tier}`", scale)
+        unanswered = next(line for line in router.splitlines() if line.startswith("Unanswered"))
+        self.assertTrue(any(f"`{tier}`" in unanswered for tier in tiers))
+
+    def test_the_owners_topic_or_draft_is_asked_for_first(self) -> None:
+        prose = ROOT / "skills" / "misen-prose"
+        rows = [line for line in (prose / "SKILL.md").read_text(encoding="utf-8").split("## Router")[1]
+                .split("## 1 Cards")[0].splitlines() if line.startswith("| ") and "?" in line]
+        self.assertIn("topic or draft", rows[0])
+        cards = (prose / "references" / "cards-and-stage.md").read_text(encoding="utf-8")
+        self.assertLess(cards.index("## Source"), cards.index("## Scale"))
+        source = cards.split("## Source")[1].split("\n## ")[0]
+        for mode in ("`polish`", "`restructure`", "`seed`"):
+            self.assertIn(mode, source)
+        review = (prose / "references" / "owner-review.md").read_text(encoding="utf-8")
+        self.assertIn("the owner's material", review.split("## Blueprint")[1].split("\n## ")[0])
+
+    def test_audition_samples_are_checked_before_the_owner_sees_them(self) -> None:
+        audition = (ROOT / "skills" / "misen-scene" / "references" / "style-audition.md").read_text(encoding="utf-8")
+        check = audition.split("## Before showing")[1].split("\n## ")[0]
+        for term in ("key light", "`negative_text`", "100%"):
+            self.assertIn(term, check)
+        self.assertLess(audition.index("## Before showing"), audition.index("## Showing the owner"))
+
+    def test_the_owner_picks_the_style_from_rendered_samples(self) -> None:
+        scene = ROOT / "skills" / "misen-scene"
+        skill = (scene / "SKILL.md").read_text(encoding="utf-8")
+        before = skill.split("## Before touching anything")[1].split("## Route")[0]
+        self.assertIn("`style-audition.md`", before)
+        self.assertIn("`style-audition.md`", skill.split("## Route")[1].split("## Decision tree")[0])
+        audition = (scene / "references" / "style-audition.md").read_text(encoding="utf-8")
+        for heading in ("## Shortlist", "## Samples", "## Showing the owner", "## NEVER"):
+            self.assertIn(heading, audition)
+        review = (ROOT / "skills" / "misen-prose" / "references" / "owner-review.md").read_text(encoding="utf-8")
+        self.assertIn("style-audition.md", review)
+        self.assertIn("style audition", protocol.role_text("showrunner"))
+
+    def test_the_owner_sees_a_blueprint_before_any_draft(self) -> None:
+        skill = (ROOT / "skills" / "misen-prose" / "SKILL.md").read_text(encoding="utf-8")
+        cards_step = skill.split("## 1 Cards")[1].split("## 2 Draft")[0]
+        self.assertIn("references/owner-review.md", cards_step)
+        review = (ROOT / "skills" / "misen-prose" / "references" / "owner-review.md").read_text(encoding="utf-8")
+        for heading in ("## Checkpoints", "## Blueprint", "## Owner-only commands"):
+            self.assertIn(heading, review)
+        self.assertIn("## Owner checkpoints", protocol.role_text("showrunner"))
+
     def test_marketplaces_point_at_the_repository_root(self) -> None:
         claude = read_json(ROOT / ".claude-plugin" / "marketplace.json")
         self.assertEqual(claude["name"], "misen")

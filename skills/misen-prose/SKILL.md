@@ -22,14 +22,17 @@ Terms:
 ## Router: ask once
 | Ask | Sets | Wrong guess |
 |---|---|---|
+| Own topic or draft? | card source | their story replaced by yours |
 | Ever public? | `release_track` | one public release ends Track B eligibility |
 | Conflict external or relational? | `genre_profile` | thriller floors fail relationship scenes |
 | Book, bot, both? | `mode` novel, crack_compile, dual | user lines written, or interiority lost |
-Unanswered: genre from the premise (romance, literary, else thriller), `dual`, `track_b_original_unreleased`; show them before sealing.
+| How long? | manifest scale `tier` | four scenes for a book |
+Unanswered: genre from the premise (romance, literary, else thriller), `dual`, `track_b_original_unreleased`, `short_novel_200_300p`; show them before sealing.
 
 ## 1 Cards
 MANDATORY: `references/cards-and-stage.md`. Do NOT load other references.
 Add `--stage outline` while filling; drop it (locked) for HARD 0 before drafting.
+Locked: owner blueprint, then wait. MANDATORY `references/owner-review.md`.
 
 ## 2 Draft (high freedom, load nothing)
 - Fix the last-line feeling first; cut beats that do not lead there.
@@ -50,8 +53,7 @@ M judge run --project . --submission <sha256-prefix>
 M materialize --project .
 M ledger status --project . --payload-out head.txt
 ~~~
-Owner-only, print, do not run: `ssh-keygen -Y sign -n misen-release-v1 -f <key> head.txt`, then `M release --project . --target novel --ssh-sig head.txt.sig`.
-Second REJECT on order, causality, turn or stage: the cards are wrong; step 1, re-seal.
+Host-reported PASS: the owner signs; `M release` builds locally (`references/owner-review.md`).
 
 ## 5 Compile and launch
 `dual`/`crack_compile`: MANDATORY `references/dual-compile-and-crack.md`. `novel`: skip it.
@@ -59,12 +61,11 @@ Register: MANDATORY `references/launch-ops.md`. Publish, `crack approve-gate-a`,
 
 ## NEVER
 - Prose before locked cards: lint cannot see causality; pass 1 redoes it.
-- Thriller for a romance premise nobody confirmed: every scene fails conflict floors.
 - Every love interest `tempt`: the gate passes, the cast reads as one.
 - Teacups, necktie knots, window gazes: model defaults, not anchors.
 - A gloss ("that meant...") after a climax: judges read told emotion.
 - User lines in a chat package: the choice is pre-made; `crack compile-check` fails.
 - Resubmit a quarantined beat (exit 3) or with a blocker unfixed: each submit spends an attempt.
-- Host-reported PASS as release-ready: release needs the owner signature.
+- Pass an unanswered owner checkpoint: a gate PASS is not approval.
 - Hand-edit `approved/` (materialize wipes it), ledger (`ledger verify` exits 2), `work_spec.json` (export overwrites).
 - craft-allow without a sealed rule: Plane 1 fails, the attempt is spent.

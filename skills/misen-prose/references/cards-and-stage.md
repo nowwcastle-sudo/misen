@@ -3,6 +3,47 @@
 Commands: `python "<skill_dir>/scripts/misen.py" prose <command>`; flags in `--help`. Numbers are illustrative; `prose explain-thresholds [--genre-profile <name>]` prints the live value, its source and its tier.
 Working sample that passes the locked gate: `assets/example/` (`scene_cards.json` plus `stage/loc01_lamp_room/layout.json`).
 
+## Source: the owner's topic or draft comes first
+
+Ask before genre, length or any premise of your own: "Do you have a topic, notes or a manuscript draft for this?" The work is theirs. What they bring outranks what you would invent, and they bring more than they first say (a title, a character name, an ending they want).
+
+| The owner brings | Do | Keep exactly |
+|---|---|---|
+| Nothing | Offer 3 one-line premises that differ in conflict, not in decoration; the owner picks or rewrites one | the pick, word for word |
+| A topic, premise or notes | Build cards around it; add only what it lacks | its place, jobs, events, names and any stated ending |
+| A draft manuscript | Read all of it, then ask which mode below; do not edit a sentence before the answer | per mode |
+
+Draft modes (record the answer as `source_mode` in the blueprint's status section):
+- `polish`: their scenes, order and sentences stay. Write one card per existing scene from what is on the page (`--stage outline` first), then run the four passes on their text. Change wording only where a pass names a fault, and show before and after.
+- `restructure`: their story, characters and voice stay; cards may reorder, merge, cut or add scenes. List every cut and every added scene at checkpoint C1 before drafting.
+- `seed`: the draft is material. Keep the keep list; everything else may be rewritten.
+- Unanswered: `polish`, the smallest change.
+
+For any draft:
+- Reverse-outline before judging it: per scene the goal, the conflict, the turn and the props in reach. Gaps the cards expose (no turn, no stakes, an unpaid setup) go to the owner as questions with a proposed fix, not as silent rewrites.
+- Keep list: names, speech levels, recurring phrases, and lines the owner marks. A keep-list line survives every pass; a contract may cite it.
+- A short draft against a long target (Scale, below) is an opening or a pilot. Say which, and outline the rest for approval.
+- Put their file under `source/` unchanged and never write into it. Drafts for the gate go in `drafts/`.
+- Only text the owner wrote or holds rights to is source. Someone else's published work is not.
+
+In the blueprint, mark every element as the owner's or added by you (`owner-review.md`).
+
+## Scale: decide before any card
+
+The owner picks the length. Never pick it for them, and never let a few sample scenes stand in for the work. Record the answer in `project_manifest.json` under `narrative_scale_profile` and plan the cards for all of it.
+
+| `tier` | What the reader gets | Planning start (state yours in the blueprint) |
+|---|---|---|
+| `anchor_novella` | one sitting | 8 to 16 scenes, 3 or 4 acts |
+| `short_novel_200_300p` | a book of 200 to 300 printed pages | 45 to 70 scenes, 4 acts; a page holds about 650 characters with spaces |
+| `long_serial` | open-ended episodes | arcs of 20 to 30 episodes, each closing on a disaster or a decision fork |
+
+- Unanswered: `short_novel_200_300p`, and the blueprint says so.
+- `target_scenes` = target pages times characters per page, divided by the mean scene length inside `chars_per_scene`. Show the owner that arithmetic.
+- Above a novella, work in this order: an act outline with one line per scene for the whole work, shown at checkpoint C1 (`owner-review.md`); cards locked act by act; then a pilot of 3 or 4 scenes that carry the voice and the ending's promise, drafted and gated first and shown to the owner before the rest. Call a pilot a pilot.
+- Before each act, tell the owner the cost: its scene count, one judge call per scene, and attempts spent on rejects.
+- `dual`: `crack_compile_window_scenes` is the stretch one chat package covers. Pick the stretch the user plays (one night, one confrontation), not the whole book.
+
 ## M1: tiers, fill order, four corners
 
 | Tier | Gates | Changed by |
