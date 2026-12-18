@@ -47,6 +47,11 @@ def parse_role(text: str) -> tuple[dict[str, str], str]:
     return meta, body.lstrip("\n")
 
 
+def role_body(role: str) -> str:
+    """The role document without its frontmatter; the gate opens a judge prompt with it."""
+    return parse_role(role_text(role))[1]
+
+
 def role_info(role: str) -> dict[str, Any]:
     meta, body = parse_role(role_text(role))
     return {"role": role, "access": meta.get("access"), "description": meta.get("description"), "body": body}
