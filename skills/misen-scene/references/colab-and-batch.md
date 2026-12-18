@@ -16,8 +16,9 @@
 3. `scene studio --plan matrix_plan.json --phase gate_a` renders, cover first. Review with `references/qa.md` and the five spots; the QA receipt records `final_ok` per cut.
 4. gate_b opens only when every gate_a cut is `final_ok`. After an interruption add `--resume` (reuses only reviewed outputs with the same `spec_hash`, seed and anchor hashes).
 5. Two-shot face inpaint: `composition: "two_shot_masked"` with exactly two `face_inpaint` sets; masks match output size. Hand rescue happens outside the batch, once (`references/hands-inpaint.md`).
-6. `scene studio` exits 0 rendered; 1 failed render or graph conflict (also when gate_b is requested before every gate_a cut is reviewed: review or reroll gate_a first); 2 input error; 3 ComfyUI unreachable or a node contract differs (JSON `ok: false` with `error`, no `gate_1a` key): run `scene preflight` and follow its fixes.
-7. A WebP byte-cap failure (exit 1) means too much high-frequency detail: lower that cut's detail LoRA instead of reducing resolution.
+6. Two-pass recipe instead of the engine node: a cut with `pipeline: "<name>"` is drawn by that recipe of its template's profile (`scene template-show <template>` lists them under `pipelines`). The recipe adds the style triggers, quality tags, clothing guard and base negatives; write `character` in the template's own tag format. One person: the usual fields. `composition: "two_shot"`: the usual fields describe the whole frame, and `regions: [left, right]` holds one description per person. Tier 4 `empty_location` / `prop`: `bg` only. Exit 2 for an age-gated `safety`, a cover or ending that is not a one-person cut, `anchors`, or an aspect the recipe lacks: its refine pass runs at CFG 1.0 and ignores negatives.
+7. `scene studio` exits 0 rendered; 1 failed render or graph conflict (also when gate_b is requested before every gate_a cut is reviewed: review or reroll gate_a first); 2 input error; 3 ComfyUI unreachable or a node contract differs (JSON `ok: false` with `error`, no `gate_1a` key): run `scene preflight` and follow its fixes.
+8. A WebP byte-cap failure (exit 1) means too much high-frequency detail: lower that cut's detail LoRA instead of reducing resolution.
 
 ### Paid GPU (`scene colab`)
 

@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -1112,6 +1113,224 @@ class StudioGraphBuildTests(MisenTestCase):
                     {**plan, "assets": [{"asset_id": "a", "seed": -1}]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 studio_graph.normalize_plan(bad)
+
+
+PIPELINE_REGISTRY = {
+    "default_clip": "clip.safetensors", "default_clip_type": "qwen_image", "default_vae": "vae.safetensors",
+    "default_snapref_adapter": "adapter.safetensors",
+    "templates": {"X9_Sample (note)": {"backend": "anima", "pure_unet_merged": "pure.safetensors",
+                                       "flash_unet_merged": "flash.safetensors", "refs": ["refs/a.png", "refs/b.png"],
+                                       "trig": "@style", "neg_style": "flat shading"}},
+    "speed_tiers": {"Pure_10s (draft)": {}, "Master_2K_Pure (final)": {}}, "aspect_ratios": {},
+}
+_FAST = {"cfg": 1.0, "sampler_name": "er_sde", "scheduler": "beta"}
+_MULTI = {"unet": "flash", "detailer": 0.65, "ref_megapixels": 0.35, "steps": 6, **_FAST}
+PIPELINE_PROFILE = {"profile_id": "x9_family", "template_ids": ["X9", "X8"], "pipelines": {"twopass": {
+    "template_ids": ["X9"], "detailer_lora": "detail.safetensors", "upscale_model": "up2x.safetensors",
+    "quality_tags": "best quality", "safety_tag": "safe", "wear_guard": "opaque lined garment",
+    "negative_solo": "bad hands, {neg_style}, watermark", "negative_multi": "clone face, {neg_style}",
+    "sizes": {"3:2": [[1216, 832], [1824, 1216], [2208, 1472]], "2:3": [[832, 1216], [1216, 1824], [1472, 2208]]},
+    "modes": {
+        "solo": {"stage1": {"unet": "pure", "detailer": 0.35, "ref_megapixels": 0.5, "steps": 15, "cfg": 3.8,
+                            "sampler_name": "euler", "scheduler": "simple"},
+                 "stage2": {"detailer": 0.45, "steps": 4, "denoise": 0.36, **_FAST}},
+        "duo": {"stage1": _MULTI, "stage2": {"detailer": 0.65, "steps": 4, "denoise": 0.35, **_FAST},
+                "bands": [[0.0, 0.52], [0.48, 1.0]], "region_strength": 1.25},
+        "empty": {"stage1": _MULTI, "stage2": {"detailer": 0.65, "steps": 5, "denoise": 0.4, **_FAST}},
+    }}}}
+
+
+class PipelineGraphTests(MisenTestCase):
+    """Cuts with a ``pipeline`` field are drawn by the profile's two-pass recipe, not by the engine node."""
+
+    SOLO = {"asset_id": "solo_1", "kind": "cut", "template": "X9", "pipeline": "twopass", "seed": 7,
+            "character": "1girl, solo, adult woman, 28 years old, (short black hair:2.0)", "costume": "cream sweater",
+            "pose": "seated at a desk", "expression": "calm gaze", "bg": "small studio at night",
+            "negative_text": "long hair"}
+    DUO = {**SOLO, "asset_id": "duo_1", "composition": "two_shot", "character": "1girl, 1boy, two adults facing each other",
+           "regions": ["1girl on left, adult woman, 30 years old", "1boy on right, adult man, 58 years old"]}
+    EMPTY = {"asset_id": "room_1", "kind": "cut", "template": "X9", "pipeline": "twopass", "tier": 4,
+             "composition": "empty_location", "bg": "no humans, empty control room at night"}
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(studio_graph, "resolve_profile", return_value=PIPELINE_PROFILE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def build(self, asset, **kwargs):
+        return studio_graph.build_comfy_graph(asset, registry=PIPELINE_REGISTRY, **kwargs)
+
+    @staticmethod
+    def of_class(graph, name):
+        return [node["inputs"] for node in graph.values() if node["class_type"] == name]
+
+    def test_solo_composes_on_the_pure_unet_then_refines_on_the_fast_one(self):
+        graph = self.build(self.SOLO)
+        self.assertNotIn("CrackStyleEngine", {node["class_type"] for node in graph.values()})
+        self.assertEqual(sorted(i["unet_name"] for i in self.of_class(graph, "UNETLoader")),
+                         ["flash.safetensors", "pure.safetensors"])
+        self.assertEqual(sorted(i["strength_model"] for i in self.of_class(graph, "LoraLoaderModelOnly")), [0.35, 0.45])
+        compose, refine = graph["compose"]["inputs"], graph["refine"]["inputs"]
+        self.assertEqual((compose["steps"], compose["cfg"], compose["sampler_name"], compose["denoise"]),
+                         (15, 3.8, "euler", 1.0))
+        self.assertEqual((refine["steps"], refine["cfg"], refine["sampler_name"], refine["scheduler"], refine["denoise"]),
+                         (4, 1.0, "er_sde", "beta", 0.36))
+        self.assertEqual(compose["model"], ["snap", 0])
+        self.assertNotEqual(refine["model"], ["snap", 0])
+        self.assertEqual(compose["seed"], 7)
+        self.assertEqual(graph["snap"]["inputs"]["ref_megapixels"], 0.5)
+        self.assertEqual(graph["positive"]["inputs"]["text"],
+                         "@style, best quality, safe, opaque lined garment, 1girl, solo, adult woman, 28 years old, "
+                         "(short black hair:2.0), cream sweater, seated at a desk, calm gaze, small studio at night")
+        self.assertEqual(graph["negative"]["inputs"]["text"], "bad hands, flat shading, watermark, long hair")
+        self.assertEqual(graph["latent"]["inputs"]["width"], 1216)
+        self.assertEqual((graph["latent_up"]["inputs"]["width"], graph["latent_up"]["inputs"]["height"]), (1824, 1216))
+        self.assertEqual((graph["final_size"]["inputs"]["width"], graph["final_size"]["inputs"]["height"]), (2208, 1472))
+        self.assertEqual(graph["save"]["inputs"]["images"], ["final_size", 0])
+
+    def test_male_solo_keeps_the_safety_tag_without_the_garment_guard(self):
+        text = self.build({**self.SOLO, "gender": "male", "character": "1boy, solo, adult man, 58 years old"})
+        self.assertTrue(text["positive"]["inputs"]["text"].startswith("@style, best quality, safe, 1boy, solo"))
+
+    def test_cover_uses_the_portrait_sizes(self):
+        graph = self.build({**self.SOLO, "asset_id": "cover", "kind": "cover"})
+        self.assertEqual((graph["latent"]["inputs"]["width"], graph["latent"]["inputs"]["height"]), (832, 1216))
+        self.assertEqual((graph["final_size"]["inputs"]["width"], graph["final_size"]["inputs"]["height"]), (1472, 2208))
+
+    def test_duo_masks_one_region_prompt_per_person(self):
+        graph = self.build(self.DUO, band_masks=["crack_batch/left.png", "crack_batch/right.png"])
+        self.assertEqual([i["unet_name"] for i in self.of_class(graph, "UNETLoader")], ["flash.safetensors"])
+        self.assertEqual([i["strength_model"] for i in self.of_class(graph, "LoraLoaderModelOnly")], [0.65])
+        areas = self.of_class(graph, "ConditioningSetMask")
+        self.assertEqual([a["strength"] for a in areas], [1.25, 1.25])
+        self.assertEqual(graph["band0"]["inputs"]["image"], "crack_batch/left.png")
+        self.assertEqual(graph["region1"]["inputs"]["text"], "@style, best quality, 1boy on right, adult man, 58 years old")
+        self.assertTrue(graph["positive"]["inputs"]["text"].startswith("@style, best quality, safe, 1girl, 1boy"))
+        self.assertEqual(graph["compose"]["inputs"]["positive"], ["region_join1", 0])
+        self.assertEqual(graph["refine"]["inputs"]["positive"], ["region_join1", 0])
+        self.assertEqual((graph["compose"]["inputs"]["steps"], graph["compose"]["inputs"]["cfg"]), (6, 1.0))
+        self.assertEqual((graph["refine"]["inputs"]["steps"], graph["refine"]["inputs"]["denoise"]), (4, 0.35))
+        self.assertEqual(graph["negative"]["inputs"]["text"], "clone face, flat shading, long hair")
+        for bad in ({**self.DUO, "regions": ["only one"]}, {k: v for k, v in self.DUO.items() if k != "regions"}):
+            with self.subTest(bad=bad.get("regions")), self.assertRaises(ValueError):
+                self.build(bad, band_masks=["a.png", "b.png"])
+        with self.assertRaises(ValueError):
+            self.build(self.DUO)
+
+    def test_empty_cut_has_no_person_guard(self):
+        graph = self.build(self.EMPTY)
+        self.assertEqual(graph["positive"]["inputs"]["text"], "@style, best quality, no humans, empty control room at night")
+        self.assertEqual((graph["refine"]["inputs"]["steps"], graph["refine"]["inputs"]["denoise"]), (5, 0.4))
+        self.assertEqual(studio_graph.pipeline_band_masks(self.EMPTY), [])
+
+    def test_refusals(self):
+        cases = {
+            "unknown pipeline": {**self.SOLO, "pipeline": "missing"},
+            "template outside the recipe": {**self.SOLO, "template": "X8"},
+            "age-gated safety": {**self.SOLO, "safety": "safe_alluring"},
+            "two-shot cover": {**self.DUO, "kind": "cover"},
+            "character anchors": {**self.SOLO, "anchors": ["anchors/a.png"]},
+            "unsupported aspect": {**self.SOLO, "aspect": "16:9"},
+            "landscape cover": {**self.SOLO, "kind": "cover", "aspect": "3:2"},
+        }
+        for name, asset in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.build(asset, band_masks=["a.png", "b.png"])
+        with self.assertRaises(ValueError):
+            studio_graph.build_comfy_graph(self.SOLO)
+
+    def test_engine_path_is_unchanged_without_the_field(self):
+        asset = {key: value for key, value in self.SOLO.items() if key != "pipeline"}
+        graph = studio_graph.build_comfy_graph(asset)
+        self.assertIn("CrackStyleEngine", {node["class_type"] for node in graph.values()})
+        self.assertEqual(studio_graph.pipeline_band_masks(asset), [])
+
+    def test_template_summary_lists_the_recipes_of_that_template(self):
+        registry = rig.TemplateRegistry(profiles={"x9_family": PIPELINE_PROFILE}, layer_of={"x9_family": "ring1"},
+                                        by_template_id={"X9": "x9_family", "X8": "x9_family"})
+        self.assertEqual(prompt_canon.profile_summary("X9", registry)["pipelines"], ["twopass"])
+        self.assertEqual(prompt_canon.profile_summary("X8", registry)["pipelines"], [])
+
+
+@requires_visual
+class PipelineBatchTests(MisenTestCase):
+    """The batch runner uploads region masks and checks node classes instead of the engine sockets."""
+
+    class Server:
+        def __init__(self, missing=()):
+            self.missing, self.asked, self.uploads, self.graphs = set(missing), [], [], []
+
+        async def request(self, method, path, **kwargs):
+            name = path.rsplit("/", 1)[-1]
+            self.asked.append(name)
+            return {} if name == "CrackStyleEngine" or name in self.missing else {name: {"input": {}}}
+
+        async def upload(self, payload):
+            self.uploads.append(payload)
+            return studio_graph._hashed_names([payload])[0]
+
+        async def render(self, graph):
+            from PIL import Image
+
+            self.graphs.append(graph)
+            out = io.BytesIO()
+            Image.new("RGB", (96, 64), (90, 90, 90)).save(out, "PNG")
+            return out.getvalue()
+
+    def setUp(self):
+        super().setUp()
+        patcher = unittest.mock.patch.object(studio_graph, "resolve_profile", return_value=PIPELINE_PROFILE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.plan = studio_graph.normalize_plan({"spec_hash": "a" * 64, "assets": [
+            PipelineGraphTests.DUO, PipelineGraphTests.SOLO]})
+
+    def run_batch(self, server):
+        import asyncio
+
+        return asyncio.run(studio_graph.run_batch(
+            server, self.plan, studio_graph.sort_batch_queue(self.plan["assets"], "gate_a"), PIPELINE_REGISTRY,
+            root=self.tmp, base=self.tmp, phase="gate_a", resume=False, qa_path=self.tmp / "qa.json"))
+
+    def test_band_mask_covers_its_side_only(self):
+        from PIL import Image
+
+        left, right = studio_graph.pipeline_band_masks(PipelineGraphTests.DUO)
+        with Image.open(io.BytesIO(left)) as picture:
+            self.assertEqual(picture.size, (1824, 1216))
+            self.assertGreater(picture.getpixel((200, 600))[0], 250)
+            self.assertLess(picture.getpixel((1600, 600))[0], 5)
+        with Image.open(io.BytesIO(right)) as picture:
+            self.assertLess(picture.getpixel((200, 600))[0], 5)
+            self.assertGreater(picture.getpixel((1600, 600))[0], 250)
+
+    def test_batch_renders_without_the_engine_node(self):
+        server = self.Server()
+        result = self.run_batch(server)
+        self.assertEqual([row["state"] for row in result["assets"]], ["draft_selected", "draft_selected"])
+        self.assertEqual(len(server.uploads), 2)
+        duo = next(graph for graph in server.graphs if "band0" in graph)
+        self.assertEqual([duo["band0"]["inputs"]["image"], duo["band1"]["inputs"]["image"]],
+                         studio_graph._hashed_names(server.uploads))
+        self.assertIn("SnapRef", server.asked)
+        self.assertEqual(server.asked.count("KSampler"), 1)
+        self.assertTrue((self.tmp / "assets" / "media_upload" / "chunk_01" / "solo_1.webp").is_file())
+
+    def test_plan_dry_run_names_the_masks_by_hash(self):
+        graphs = studio_graph.dry_run_graphs(self.plan, self.tmp, "gate_a", PIPELINE_REGISTRY)["graphs"]
+        self.assertRegex(graphs["duo_1"]["band0"]["inputs"]["image"], r"^crack_batch/[0-9a-f]{64}\.png$")
+        self.assertIn("compose", graphs["solo_1"])
+
+    def test_missing_node_class_is_reported_as_unavailable(self):
+        with self.assertRaises(studio_graph.ComfyUnavailable):
+            self.run_batch(self.Server(missing={"SnapRef"}))
+
+    def test_engine_cut_still_needs_the_engine_node(self):
+        engine = {key: value for key, value in PipelineGraphTests.SOLO.items() if key != "pipeline"}
+        self.plan = studio_graph.normalize_plan({"spec_hash": "a" * 64, "assets": [engine]})
+        with self.assertRaises(studio_graph.ComfyUnavailable):
+            self.run_batch(self.Server())
 
 
 @requires_visual

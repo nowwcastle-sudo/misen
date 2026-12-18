@@ -164,6 +164,10 @@
       }
     },
     "notes": {"type": "array", "items": {"type": "string"}},
+    "pipelines": {
+      "type": "object",
+      "description": "Named two-pass render recipes a cut selects with its pipeline field (scene studio). Each recipe: template_ids, detailer_lora, upscale_model, quality_tags, safety_tag, wear_guard, negative_solo, negative_multi, sizes[aspect] = three [w,h] pairs (compose, refine, final), modes.solo|duo|empty = stage1 + stage2."
+    },
     "measured_environment": {
       "type": "object",
       "description": "Setup the profile's constants were measured on; scene template-show and guard warn on drift.",
