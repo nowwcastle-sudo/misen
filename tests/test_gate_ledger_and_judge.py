@@ -81,7 +81,7 @@ class GateCase(MisenTestCase):
         for target, kwargs in (
             (gate, {"attribute": "run_plane1", "side_effect": self._plane1}),
             (gate, {"attribute": "load_rubric", "side_effect": lambda kind: ({"id": f"{kind}-stub"}, self.rubric_sha)}),
-            (protocol, {"attribute": "role_body", "create": True, "side_effect": lambda role: f"# {role}\n"}),
+            (protocol, {"attribute": "role_body", "side_effect": lambda role: f"# {role}\n"}),
         ):
             patcher = mock.patch.object(target, **kwargs)
             patcher.start()
@@ -929,6 +929,21 @@ class SignedReleaseTest(GateCase):
         code, _ = self.run_cli_json("ledger", "status", "--project", str(self.project), "--payload-out", str(target))
         self.assertEqual(code, 0)
         self.assertEqual(target.read_bytes(), expected)
+
+
+class JudgePromptTest(MisenTestCase):
+    """The judge prompt is built from the real role documents: no stand-in for the role text here."""
+
+    def test_the_prompt_opens_with_the_role_document_body(self):
+        bundle = gate.Bundle(root=self.tmp, candidate=self.tmp / "candidate.md", crops=[], manifest_sha256="0" * 64)
+        for kind, role in gate.JUDGE_ROLE.items():
+            with self.subTest(kind=kind):
+                prompt = gate.build_prompt(kind, bundle, gate.HOLISTIC, "n0nce", {"id": "stub"})
+                body = protocol.role_info(role)["body"].strip()
+                self.assertTrue(body)
+                self.assertTrue(prompt.startswith(body + "\n\n## This review\n"))
+                self.assertFalse(prompt.startswith("---"))
+                self.assertIn("Nonce: n0nce", prompt)
 
 
 if __name__ == "__main__":

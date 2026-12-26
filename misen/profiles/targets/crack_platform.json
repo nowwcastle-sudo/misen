@@ -28,9 +28,9 @@
     "solar_pro_3": {"cracker_cost": 0, "tier": "free_entry"}
   },
   "spec_house_limits": {
-    "custom_template_chars": 7000,
+    "custom_template_chars": 5000,
     "min_headroom_ratio": 0.15,
-    "template_warn_chars": 5500,
+    "template_warn_chars": 4250,
     "one_line_intro_chars": 30,
     "play_guide_chars": 500,
     "opening_chars": 1000,
@@ -48,7 +48,17 @@
       "female_min_chars": 6,
       "female_max_chars": 20,
       "hook_head_chars": 10,
-      "observed_popular_median_chars": 10
+      "observed_popular_median_chars": 10,
+      "allowed_punctuation": ":·-()?!,~'"
+    },
+    "commercial_archetypes": {
+      "target_desire": {"first_payoff_max_turns": 3, "min_session_turns": 80},
+      "dopamine_snack": {"first_payoff_max_turns": 1, "min_session_turns": 15},
+      "snack_entry_target_core": {"zero_invented_proper_nouns": true, "first_payoff_max_turns": 3, "min_session_turns": 80}
+    },
+    "hook_tournament": {
+      "candidate_pool_min": 30,
+      "abstract_title_stems": ["야간", "심야", "여명", "잔향", "기억의", "비밀의", "운명의", "영원의", "심연의"]
     },
     "front_door_tags": {
       "emotion_relation_min": 2,

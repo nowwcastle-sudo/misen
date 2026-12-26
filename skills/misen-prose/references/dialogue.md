@@ -19,6 +19,7 @@ Voice print axes: speech level and ending distribution, phrase length and breath
 
 - Attribution at 0.45 was fixed by placing two action beats of the speaker before the line and changing one speaker's speech level (반말 vs 존댓말 vs 하오체).
 - Repeated vocative openings make attribution lean on names; vary them before touching wording.
+- Replace trait adjectives ("cold", "kind") with conditional action rules when shaping voice and tactic choices (`craft-principles.md`).
 
 | Failure | Action |
 |---|---|

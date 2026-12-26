@@ -100,7 +100,7 @@ Allow = Callable[[re.Match], bool]
 RULES: tuple[tuple[str, re.Pattern, Allow | None], ...] = (
     ("windows_user_path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]+Users[\\/]+(?P<name>[A-Za-z0-9._-]+)", re.I),
      _allow_win_user),
-    ("windows_drive_path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\+|/)(?=[A-Za-z0-9_$])[^\s\"'<>|*?`]+"), _allow_drive_path),
+    ("windows_drive_path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\+|/)(?=[^\s\"'<>|*?`\\/])[^\s\"'<>|*?`]+"), _allow_drive_path),
     ("unc_path", re.compile(r"(?<![\w\\])\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$.-]+"), None),
     ("unix_home_path", re.compile(r"(?<![\w./~:-])/(?:home|Users)/(?P<name>[A-Za-z0-9._-]+)"), _allow_unix_user),
     ("wsl_drive_path", re.compile(r"(?<![\w./~:-])/mnt/[a-z]/[A-Za-z0-9_.$-]+"), None),

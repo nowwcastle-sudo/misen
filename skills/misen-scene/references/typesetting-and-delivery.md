@@ -15,7 +15,12 @@ python "<skill_dir>/scripts/misen.py" scene encode-webp --input final/cut_07.png
 
 ### Cover title (`scene typeset`)
 
-`scene typeset --image master.png --title "제목" --out poster.webp [--size WxH]`, or `--plan matrix_plan.json --phase gate_a`, draws one built-in treatment (open-licence font, cream fill, dark stroke, lower gradient; single Korean line, 2:3 output). Exit 0 written, 1 no cover in the chosen gate, 2 input error. Fonts come from the rig (`typeset.font_paths`), then a generic discovery list; list any font in the asset manifest and run `scene template-rights --template <id> --release-track <track> --asset-manifest assets.json` (exit 1 blocks it for that track).
+`scene typeset --image master.png --title "제목" --out poster.webp [--size WxH] [--preset default_cream|playful_pop|cool_editorial|noir_gold|<file.json>] [--badge "텍스트"] [--font-role title_bold|title_playful|title_round|title_heavy|body] [--allow-lossy]`, or `--plan matrix_plan.json --phase gate_a`, draws a declarative OFL-backed cover treatment (`misen/typeset.py`; lower gradient, title stroke, optional pill badge; single Korean line, 2:3 output). Exit 0 written, 1 no cover in the chosen gate, 2 input error.
+- **Presets**: `default_cream` (cream fill, dark stroke), `playful_pop` (bright yellow/pink), `cool_editorial` (slate cool tone), `noir_gold` (gold on deep dark), or pass a custom JSON file path via `--preset`.
+- **Badge glyph fallback**: `--badge` sanitizes unsupported middle-dot glyphs (`·` -> `|`) automatically when the selected font lacks `U+00B7`.
+- **Font roles & OFL rights**: `--font-role` overrides the preset role using rig `typeset.font_paths` (Google OFL display fonts such as DoHyeon, BagelFatOne, Jua, GasoekOne) before generic discovery; list any font in the asset manifest and run `scene template-rights --template <id> --release-track <track> --asset-manifest assets.json` (exit 1 blocks it for that track).
+- **Master overwrite guard**: refuses (`ValueError`) whenever `--out` resolves to the same path as `--image`.
+- **VP8L lossless default**: `.webp` outputs enforce `require_lossless=True` (`webp_codec: VP8L`) by default and raise `ValueError` if oversized instead of silently emitting lossy `VP8_size_capped`. Pass `--allow-lossy` only for non-delivery draft previews.
 
 ### Showcase (`crack showcase`)
 

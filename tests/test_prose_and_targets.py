@@ -594,13 +594,13 @@ class WorkSpecTests(ExampleMixin, MisenTestCase):
     def test_preflight_enforces_template_headroom_and_utf16_caps(self) -> None:
         root, example = self.stage_example()
         _, hard_cap, _ = crack.template_limits(crack.load_platform_profile())
-        self.assertEqual(hard_cap, 5950)
+        self.assertEqual(hard_cap, 4250)
         spec = copy.deepcopy(example["work_spec"])
         spec["custom_template"] = spec["custom_template"] + "가" * hard_cap
         write_json(root / "long.json", spec)
         code, report = self.run_cli_json("crack", "preflight", "--spec", str(root / "long.json"))
         self.assertEqual(code, 1)
-        self.assertTrue(any("5,950" in e for e in report["errors"]), report["errors"])
+        self.assertTrue(any("4,250" in e for e in report["errors"]), report["errors"])
         spec = copy.deepcopy(example["work_spec"])
         spec["front_door"]["one_line_intro"] = "😀" * 16
         write_json(root / "intro.json", spec)

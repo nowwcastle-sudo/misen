@@ -262,6 +262,8 @@ def profile_summary(template_id: str, registry: rig.TemplateRegistry | None = No
         "score_tag_policy": profile.get("score_tag_policy"),
         "mandatory_style_triggers": profile.get("mandatory_style_triggers", []),
         "sampler": {k: sampler.get(k) for k in ("steps", "cfg", "sampler_name", "scheduler") if k in sampler},
+        "pipelines": sorted(name for name, recipe in profile.get("pipelines", {}).items()
+                            if not short or short in recipe.get("template_ids", [])),
         "mod_w_profile": guards.get("mod_w_profile"),
         "default_1p_ref_guidance": guards.get("default_1p_ref_guidance"),
         "lllite_end_percent_max": guards.get("lllite_end_percent_max"),

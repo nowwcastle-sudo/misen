@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from hashlib import sha256
 from pathlib import Path
@@ -21,6 +22,8 @@ CHECKPOINT_SUBFOLDERS = ("checkpoints", "diffusion_models", "unet")
 STUDIO_NODE = "CrackStyleEngine"
 VISUAL_MODULES = ("PIL", "numpy")
 STUDIO_MODULES = ("aiohttp",)
+FORBIDDEN_COMFY_FLAGS = ("fp16_accumulation",)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def comfyui_version(root: Path | None) -> str | None:
@@ -103,7 +106,30 @@ def environment_drift(profile: dict, *, comfy_root: Path | None = None, models: 
 
 def _get_json(url: str, timeout: float):
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:        return json.loads(response.read().decode("utf-8"))
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _check_safe_flags(argv) -> dict:
+    if isinstance(argv, (list, tuple)):
+        text = " ".join(str(part) for part in argv)
+    elif isinstance(argv, str):
+        text = argv
+    else:
+        return {"ok": True, "forbidden_found": [], "fix": None}
+    lowered = text.lower()
+    found = [flag for flag in FORBIDDEN_COMFY_FLAGS if flag.lower() in lowered]
+    return {
+        "ok": not found,
+        "forbidden_found": found,
+        "fix": None if not found else
+               f"restart ComfyUI without {', '.join(found)} (causes NaN or black-frame artifacts)",
+    }
 
 
 def _modules_in(python: str | None, modules: tuple[str, ...]) -> dict:
@@ -133,11 +159,14 @@ def preflight(*, url: str, visual_python: str | None, comfy_root: Path | None, m
                                 "visual python, or set python.visual in the rig (misen rig show prints it)"}
     try:
         stats = fetch(url.rstrip("/") + "/system_stats", timeout)
-        server_version = (stats.get("system") or {}).get("comfyui_version")
+        system = stats.get("system") or {}
+        server_version = system.get("comfyui_version")
         checks["comfyui"] = {"ok": True, "url": url, "version": server_version, "fix": None}
+        checks["safe_flags"] = _check_safe_flags(system.get("argv"))
     except (OSError, ValueError, urllib.error.URLError) as exc:
         checks["comfyui"] = {"ok": False, "url": url, "error": str(exc),
                              "fix": "start ComfyUI (or pass --url / set comfy.api_url), then run preflight again"}
+        checks["safe_flags"] = {"ok": False, "forbidden_found": [], "fix": "needs a reachable ComfyUI first"}
     if checks["comfyui"]["ok"]:
         try:
             info = fetch(url.rstrip("/") + "/object_info/" + STUDIO_NODE, timeout)

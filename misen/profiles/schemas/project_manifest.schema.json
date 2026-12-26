@@ -7,11 +7,21 @@
   "required": [
     "schema_version", "work_slug", "title", "genre_promise", "release_track",
     "narrative_scale_profile", "immutable_core_values", "mutable_arc_axes",
-    "style_template_id", "nlm_vault", "stage_locations", "visual_matrix_policy",
+    "style_template_id", "visual_matrix_policy",
     "protected_lorebook_page_ids", "rights_policy"
   ],
+  "if": {
+    "properties": {"mode": {"const": "crack_direct"}},
+    "required": ["mode"]
+  },
+  "then": {},
+  "else": {
+    "required": ["nlm_vault", "stage_locations"]
+  },
   "properties": {
     "schema_version": {"const": "project_manifest/1"},
+    "mode": {"enum": ["dual", "crack_compile", "novel", "crack_direct"]},
+    "commercial_archetype": {"enum": ["target_desire", "dopamine_snack", "snack_entry_target_core"]},
     "work_slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
     "title": {"type": "string", "minLength": 1},
     "genre_promise": {"type": "string", "minLength": 1, "description": "Emotional and genre contract the reader can recognise at entry, without plot mechanics."},

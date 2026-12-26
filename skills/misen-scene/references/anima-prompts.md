@@ -47,7 +47,23 @@ Budgets are starting points; find a template's real edge with a 6-cut Stage-0 A/
 5. Linter traps: missing lower garment in full or half body, `white/plain background`, known artifact phrases (dark upper eyelid shadow, white bangs shine, white armband), contradictory contact (hip on a glass ledge, flat palm on a round rail), finger-order lists, hand-shrinking tags, two-hand compound actions. Keep `thick opaque matte fabric, fully lined garment` for CFG 1.0 two-stage passes.
 6. Negatives: core errors only (`extra fingers, missing fingers, fused fingers, twisted wrists, extra hands, merged prop`); dozens of negatives suppress the wanted action.
 
-Safety presets (`--safety`): `safe_clothed` (no exposure), `safe_alluring` (bold silhouette with fully opaque lining; public 2:3 covers avoid deep cleavage and emphasized contours), `suggestive_opaque` (after a measured signal, privately tested), `adult_private` (adult-only twin after a signal gate). Minors, school uniforms, censorship marks and watermarks are blocked in every preset.
+### Heroine POV staging and silhouette tension (Crack storychat)
+
+Style-independent staging rules for male-oriented Crack storychat heroines (separate from style template choice):
+
+1. **Close 1:1 POV framing**: Prefer 50–80 cm conversational 3/4 bust-up to waist-up (`MCU`–`MS`) with subtle head tilt, direct viewer eye contact, and micro-expressions (`slightly parted lips`, responsive gaze) over distant third-person side profiles. Preserve existing face-height ratios (`22–35%` for 2:3 upper-body, `40–48%` for 3:2 cards) and the right-edge 17% UI safe zone.
+2. **Silhouette tension with safe neckline breathing room (`15세 safe_alluring`)**: Avoid defaulting to fully buttoned all-black high-collar tunics that conceal shape. Keep garments fully opaque while using an open collar or collarbone margin, high-contrast layering (light inner blouse under a dark tailored waistcoat/jacket), and natural fitted tension folds.
+3. **Intrinsic porcelain skin and makeup separation under neutral light**: Do not rely on yellow/orange lamp tinting to fake skin warmth. Keep neutral or cool-white key light on the face across both bright daylight and midnight scenes so intrinsic snow-white/porcelain skin stays clean, while vitality comes from intrinsic rose-pink/coral under-eye and outer-corner eyeshadow, distinct lower eyelashes, and soft cheek/earlobe blush.
+4. **No negative overloading**: Keep negatives compact (core anatomy/safety errors + the active template's own style brakes) rather than stacking dozens of suppressors that kill skin warmth, expression, or hair highlights.
+
+Safety presets (`--safety`): `safe_clothed` (no exposure), `safe_alluring` (bold silhouette with fully opaque lining; requires `stage1.cfg >= 3.8` and `(stage2.cfg >= 1.5 or stage2.denoise <= 0.42)`, refused otherwise; public 2:3 covers avoid deep cleavage and emphasized contours), `suggestive_opaque` (after a measured signal, privately tested), `adult_private` (adult-only twin after a signal gate; refused on any pipeline with a CFG 1.0 pass). Minors, school uniforms, censorship marks and watermarks are blocked in every preset.
+
+### Pipeline modes and safe ComfyUI flags
+
+Template `pipelines` recipes in `template_profile.schema.json` support:
+- **`style_ref_mode="none"`**: omits SnapRef and does not require `style["refs"]`. Builds the model chain from either `unet_merged` or an unmerged `base_checkpoint` UNET plus `lora_stack`/`style_loras` (e.g. 5-LoRA stacks), and respects `stage2.unet` and `stage2.seed_offset`.
+- **`region_mode="set_area"` (2-Pass duo)**: replaces band masks with scaled `ConditioningSetArea` left/right positive conditioning (default `region_strength: 0.82`) for both Stage 1 (`compose`) and Stage 2 (`refine`). Guard 4 still blocks PixelDecoder x2 paired with multi-area conditioning.
+- **Safe ComfyUI launch flags**: `scene preflight` checks `/system_stats` `system.argv` and loopback hosts bypass proxies. `FORBIDDEN_COMFY_FLAGS` bans `fp16_accumulation` (`checks["safe_flags"]` fails when present); prefer safe flags (`--disable-dynamic-vram --use-ck-attention`).
 
 ### Template profiles
 

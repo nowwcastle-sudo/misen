@@ -34,6 +34,7 @@ SAFETY_LABELS = {
 MAX_WEBP_BYTES = 4_850_000
 WEBP_FALLBACK_QUALITIES = (95, 92, 90, 88)
 PRODUCTION_DECODE = "vae_lanczos_2k"
+BAND_FEATHER_PX, BAND_INSET_PX, BAND_EDGE_PX = 32, 12, 8  # two-shot region masks: blur radius, inner and top/bottom inset
 REGISTRY_RELATIVE = ("custom_nodes", "ComfyUI-CrackStudio", "templates_registry.json")
 _windows_reserved = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -217,8 +218,256 @@ def _add(graph: dict, key: str, node: str, **inputs) -> list:
     return [key, 0]
 
 
-def build_comfy_graph(asset: dict, *, registry: dict | None = None, uploaded_anchors=(), draft: bool = False) -> dict:
-    """Build a CrackStyleEngine prompt graph. Registry options expand to their exact server labels."""
+def pipeline_mode(asset: dict) -> str:
+    """Which recipe mode a cut renders with: ``empty`` (no people), ``duo`` (two-shot) or ``solo``."""
+    if _unoccupied(asset):
+        return "empty"
+    return "duo" if asset.get("composition") in TWO_SHOTS else "solo"
+
+
+def pipeline_recipe(asset: dict) -> dict:
+    """The ``pipelines`` recipe of the template profile that the asset's ``pipeline`` field names."""
+    name, template = asset["pipeline"], asset.get("template")
+    profile = resolve_profile(template)
+    recipe = profile.get("pipelines", {}).get(name)
+    if not isinstance(recipe, dict) or template_in_profile(profile, template) not in recipe.get("template_ids", []):
+        raise ValueError(f"{asset.get('asset_id')}: 템플릿 {template}의 프로필에 pipeline {name!r}이 없습니다.")
+    return recipe
+
+
+def _pipeline_sizes(recipe: dict, asset: dict) -> list:
+    aspect = str(asset.get("aspect", ASPECTS.get(asset.get("kind", "cut"), "3:2"))).split(" ", 1)[0]
+    if asset.get("kind") == "cover" and aspect != "2:3":
+        raise ValueError("표지는 2:3 구도가 필요합니다.")
+    sizes = recipe["sizes"].get(aspect)
+    if not sizes:
+        raise ValueError(f"{asset.get('asset_id')}: pipeline이 화면비 {aspect}를 지원하지 않습니다.")
+    return sizes
+
+
+def band_mask_png(width: int, height: int, band) -> bytes:
+    """One person's region of a two-shot: a white vertical band (fractions of the width) on black, feathered."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    left, right = int(band[0] * width), int(band[1] * width)
+    mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(mask).rectangle([left + (BAND_INSET_PX if left > 0 else 0), BAND_EDGE_PX,
+                                    right - (BAND_INSET_PX if right < width else 0), height - BAND_EDGE_PX], fill=255)
+    out = io.BytesIO()
+    mask.filter(ImageFilter.GaussianBlur(BAND_FEATHER_PX)).convert("RGB").save(out, "PNG")
+    return out.getvalue()
+
+
+def pipeline_band_masks(asset: dict) -> list[bytes]:
+    """Region mask PNGs a pipeline two-shot needs (left person first); empty for every other cut."""
+    if not asset.get("pipeline") or pipeline_mode(asset) != "duo":
+        return []
+    recipe = pipeline_recipe(asset)
+    duo_cfg = recipe["modes"]["duo"]
+    if duo_cfg.get("region_mode", "set_mask") == "set_area":
+        return []
+    _, (width, height), _ = _pipeline_sizes(recipe, asset)
+    return [band_mask_png(width, height, band) for band in duo_cfg["bands"]]
+
+
+def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
+    """Two-pass graph from a profile ``pipelines`` recipe: compose small, upscale the latent, refine, then
+    upscale the pixels. Supports SnapRef or ``style_ref_mode='none'`` (unmerged base UNET + LoRA stack) and
+    ``set_mask`` or two-pass scaled ``set_area`` regional conditioning for two-shots."""
+    kind, mode, recipe = asset.get("kind", "cut"), pipeline_mode(asset), pipeline_recipe(asset)
+    profile = resolve_profile(asset.get("template"))
+    aid = asset.get("asset_id")
+    try:
+        stage1, stage2 = recipe["modes"][mode]["stage1"], recipe["modes"][mode]["stage2"]
+        (w1, h1), (wm, hm), (w2, h2) = _pipeline_sizes(recipe, asset)
+        safety = asset.get("safety", "safe_clothed")
+        # A CFG 1.0 pass ignores the negative prompt.
+        if safety == "adult_private" and (stage1["cfg"] <= 1.0 or stage2["cfg"] <= 1.0):
+            raise ValueError(f"{aid}: adult_private 프리셋은 CFG 1.0 패스가 있는 pipeline으로 그릴 수 없습니다.")
+        if safety == "safe_alluring" and not (
+            stage1["cfg"] >= 3.8 and (stage2["cfg"] >= 1.5 or stage2["denoise"] <= 0.42)
+        ):
+            raise ValueError(
+                f"{aid}: safe_alluring 프리셋은 1단계 CFG 3.8 이상이고 "
+                "2단계 CFG 1.5 이상 또는 denoise 0.42 이하일 때만 허용됩니다."
+            )
+        if kind in {"cover", "ending"} and stage1["cfg"] < 3.8:
+            raise ValueError(f"{aid}: 표지·엔딩은 1단계가 CFG 3.8 이상인 1인 구도로만 그립니다.")
+        if asset.get("anchors"):
+            raise ValueError(f"{aid}: pipeline 컷은 인물 참조(anchors)를 쓰지 않습니다.")
+        template, _, _ = _tier_inputs(asset, registry)
+        style = registry["templates"][template]
+        style_ref_mode = recipe.get("style_ref_mode", "snapref")
+        if style_ref_mode not in {"snapref", "none"}:
+            raise ValueError(f"{aid}: 지원하지 않는 style_ref_mode입니다: {style_ref_mode!r}")
+        duo_cfg = recipe["modes"].get("duo", {})
+        duo_mode = duo_cfg.get("region_mode", "set_mask")
+        if duo_mode not in {"set_mask", "set_area"}:
+            raise ValueError(f"{aid}: 지원하지 않는 duo region_mode입니다: {duo_mode!r}")
+        combined, negative, state, _, _ = _prompt_slots(asset, kind)
+        head = _join(style.get("trig", ""), recipe.get("quality_tags", ""))
+        tag = recipe.get("safety_tag", "")
+        guard = "" if mode == "empty" else tag if mode == "duo" or asset.get("gender") == "male" \
+            else _join(tag, recipe.get("wear_guard", ""))
+        base_negative = recipe["negative_solo" if mode == "solo" else "negative_multi"]
+        graph: dict = {}
+        clip = _add(graph, "clip", "CLIPLoader", clip_name=registry["default_clip"], type=registry["default_clip_type"])
+        vae = _add(graph, "vae", "VAELoader", vae_name=registry["default_vae"])
+
+        def _lora_entries() -> list[tuple[str, float]]:
+            if "lora_stack" in recipe:
+                raw = recipe["lora_stack"]
+            elif style.get("loras"):
+                raw = style["loras"]
+            else:
+                short = template_in_profile(profile, template)
+                raw = [
+                    item for item in profile.get("style_loras", [])
+                    if not item.get("templates") or short in item.get("templates", [])
+                ]
+            entries: list[tuple[str, float]] = []
+            for item in raw:
+                if isinstance(item, dict):
+                    entries.append((item["name"], float(item.get("weight", 1.0))))
+                elif isinstance(item, (list, tuple)) and len(item) == 2:
+                    entries.append((str(item[0]), float(item[1])))
+                else:
+                    raise ValueError(f"{aid}: 잘못된 lora_stack 항목입니다: {item!r}")
+            return entries
+
+        def model(which: str, weight: float | None) -> list:
+            merged_key = which + "_unet_merged"
+            if which + "_unet" not in graph:
+                if merged_key in style:
+                    unet_name = style[merged_key]
+                    chain_base = _add(graph, which + "_unet", "UNETLoader", unet_name=unet_name,
+                                      weight_dtype=style.get("weight_dtype", "fp8_e4m3fn"))
+                else:
+                    unet_name = style.get("unet") or style.get("base_checkpoint") or profile.get("base_checkpoint")
+                    if not unet_name:
+                        raise KeyError(merged_key)
+                    chain_base = _add(graph, which + "_unet", "UNETLoader", unet_name=unet_name,
+                                      weight_dtype=style.get("weight_dtype", "fp8_e4m3fn"))
+                    for idx, (lora_name, lora_weight) in enumerate(_lora_entries()):
+                        chain_base = _add(graph, f"{which}_lora{idx}", "LoraLoaderModelOnly",
+                                          model=chain_base, lora_name=lora_name, strength_model=lora_weight)
+            # Find the tail of the unet (+ optional unmerged lora stack) chain for this slot.
+            base_link = [which + "_unet", 0]
+            if merged_key not in style:
+                count = len(_lora_entries())
+                if count > 0:
+                    base_link = [f"{which}_lora{count - 1}", 0]
+            detailer_lora = recipe.get("detailer_lora")
+            if detailer_lora and weight is not None:
+                key = f"{which}_model{round(weight * 100)}"
+                if key not in graph:
+                    _add(graph, key, "LoraLoaderModelOnly", model=base_link,
+                         lora_name=detailer_lora, strength_model=weight)
+                return [key, 0]
+            return base_link
+
+        stage1_unet = stage1.get("unet", "pure")
+        stage2_unet = stage2.get("unet", "flash")
+        if style_ref_mode == "snapref":
+            refs = None
+            for index, ref in enumerate(style.get("refs", [])):
+                loaded = _add(graph, f"ref{index}", "LoadImage", image=ref)
+                refs = _add(graph, f"ref_batch{index}", "ImageBatch", image1=refs, image2=loaded) if refs else loaded
+            if refs is None:
+                raise ValueError(f"{aid}: 템플릿에 화풍 참조(refs)가 없습니다.")
+            composer = _add(graph, "snap", "SnapRef", model=model(stage1_unet, stage1.get("detailer")),
+                            clip=clip, vae=vae, image=refs, adapter=registry["default_snapref_adapter"],
+                            mode="style", ref_in_uncond=False, ref_megapixels=stage1["ref_megapixels"],
+                            strength=0.0, ref_caption="", ref_guidance_on=False, use_batch=True,
+                            multi_layout="stitch", weight_1=1.0, weight_2=1.0, weight_3=1.0, fidelity=1.0)
+        else:
+            composer = model(stage1_unet, stage1.get("detailer"))
+        positive = _add(graph, "positive", "CLIPTextEncode", clip=clip, text=_join(
+            head, guard, combined, *(asset.get(key, "") for key in ("costume", "pose", "expression")),
+            asset.get("bg", asset.get("background", "")), state))
+        positive_s1 = positive
+        positive_s2 = positive
+        negative = _add(graph, "negative", "CLIPTextEncode", clip=clip,
+                        text=_join(base_negative.replace("{neg_style}", style.get("neg_style", "")), negative))
+        if mode == "duo":
+            regions = asset.get("regions")
+            if not isinstance(regions, list) or len(regions) != 2 or not all(isinstance(r, str) and r.strip() for r in regions):
+                raise ValueError(f"{aid}: pipeline 2인 컷에는 regions(왼쪽·오른쪽 인물 묘사 두 개)가 필요합니다.")
+            lint = _lint()
+            for text in regions:
+                findings = lint.lint_prompt(safety=safety, character=text, costume="",
+                                            bg="contextual scenery", kind="cut", strict_adult_gate=True)
+                if not findings["ok"]:
+                    raise ValueError("; ".join(findings["errors"]))
+            if duo_mode == "set_mask":
+                if len(band_masks) != 2:
+                    raise ValueError(f"{aid}: 2인 컷의 영역 마스크 두 장이 필요합니다.")
+                for index, (text, mask) in enumerate(zip(regions, band_masks)):
+                    area = _add(graph, f"band_mask{index}", "ImageToMask", channel="red",
+                                image=_add(graph, f"band{index}", "LoadImage", image=mask))
+                    region = _add(graph, f"region{index}", "CLIPTextEncode", clip=clip, text=_join(head, text))
+                    region = _add(graph, f"region_area{index}", "ConditioningSetMask", conditioning=region, mask=area,
+                                  strength=duo_cfg["region_strength"], set_cond_area="default")
+                    positive = _add(graph, f"region_join{index}", "ConditioningCombine", conditioning_1=positive,
+                                    conditioning_2=region)
+                positive_s1 = positive
+                positive_s2 = positive
+            else:
+                area_strength = float(duo_cfg.get("region_strength", 0.82))
+                region_nodes = [
+                    _add(graph, f"region{index}", "CLIPTextEncode", clip=clip, text=_join(head, text))
+                    for index, text in enumerate(regions)
+                ]
+                s1_boxes = ((0, 0, w1 // 2, h1), (w1 // 2, 0, w1 - w1 // 2, h1))
+                s2_boxes = ((0, 0, wm // 2, hm), (wm // 2, 0, wm - wm // 2, hm))
+                for index, (x, y, rw, rh) in enumerate(s1_boxes):
+                    area = _add(graph, f"region_area_s1_{index}", "ConditioningSetArea",
+                                conditioning=region_nodes[index], width=rw, height=rh, x=x, y=y,
+                                strength=area_strength)
+                    positive_s1 = _add(graph, f"region_join_s1_{index}", "ConditioningCombine",
+                                       conditioning_1=positive_s1, conditioning_2=area)
+                for index, (x, y, rw, rh) in enumerate(s2_boxes):
+                    area = _add(graph, f"region_area_s2_{index}", "ConditioningSetArea",
+                                conditioning=region_nodes[index], width=rw, height=rh, x=x, y=y,
+                                strength=area_strength)
+                    positive_s2 = _add(graph, f"region_join_s2_{index}", "ConditioningCombine",
+                                       conditioning_1=positive_s2, conditioning_2=area)
+        seed = asset.get("seed", 42)
+        stage2_seed = (seed + int(stage2.get("seed_offset", 0))) % 2**64
+        latent = _add(graph, "latent", "EmptyLatentImage", width=w1, height=h1, batch_size=1)
+        latent = _add(graph, "compose", "KSampler", model=composer, positive=positive_s1, negative=negative,
+                      latent_image=latent, seed=seed, steps=stage1["steps"], cfg=stage1["cfg"],
+                      sampler_name=stage1["sampler_name"], scheduler=stage1["scheduler"], denoise=1.0)
+        latent = _add(graph, "latent_up", "LatentUpscale", samples=latent, upscale_method="bislerp", width=wm,
+                      height=hm, crop="disabled")
+        latent = _add(graph, "refine", "KSampler", model=model(stage2_unet, stage2.get("detailer")),
+                      positive=positive_s2, negative=negative, latent_image=latent, seed=stage2_seed,
+                      steps=stage2["steps"], cfg=stage2["cfg"], sampler_name=stage2["sampler_name"],
+                      scheduler=stage2["scheduler"], denoise=stage2["denoise"])
+        image = _add(graph, "decode", "VAEDecodeTiled", samples=latent, vae=vae, tile_size=512, overlap=64,
+                     temporal_size=64, temporal_overlap=8)
+        image = _add(graph, "upscale", "ImageUpscaleWithModel", image=image, upscale_model=_add(
+            graph, "upscale_model", "UpscaleModelLoader", model_name=recipe["upscale_model"]))
+        image = _add(graph, "final_size", "ImageScale", image=image, upscale_method="lanczos", width=w2, height=h2,
+                     crop="disabled")
+    except KeyError as exc:
+        raise ValueError(f"{aid}: pipeline {asset['pipeline']!r} 레시피 또는 레지스트리에 {exc} 항목이 없습니다.") from exc
+    if kind == "ending":
+        image = _add(graph, "ending_size", "ImageScale", image=image, upscale_method="lanczos",
+                     width=1005, height=1490, crop="center")
+    _add(graph, "save", "SaveImage", images=image, filename_prefix="crack_batch/" + asset["asset_id"])
+    return graph
+
+
+def build_comfy_graph(asset: dict, *, registry: dict | None = None, uploaded_anchors=(), draft: bool = False,
+                      band_masks=()) -> dict:
+    """Build a CrackStyleEngine prompt graph. Registry options expand to their exact server labels.
+
+    A cut with a ``pipeline`` field is drawn by that profile recipe instead (``build_pipeline_graph``)."""
+    if asset.get("pipeline"):
+        if registry is None:
+            raise ValueError(f"{asset.get('asset_id')}: pipeline 컷에는 엔진 레지스트리가 필요합니다.")
+        return build_pipeline_graph(asset, registry, band_masks=band_masks)
     kind = asset.get("kind", "cut")
     template, speed, cfg = _tier_inputs(asset, registry, draft=draft)
     aspect = asset.get("aspect", ASPECTS.get(kind, "3:2"))
@@ -978,96 +1227,34 @@ FONT_FILE_PREFERENCE = (
 
 def font_search_dirs() -> list[Path]:
     """Platform font folders, found from the environment rather than fixed drive paths."""
-    dirs: list[Path] = []
-    if os.environ.get("WINDIR"):
-        dirs.append(Path(os.environ["WINDIR"]) / "Fonts")
-    if os.environ.get("LOCALAPPDATA"):
-        dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Fonts")
-    home = Path.home()
-    dirs += [home / ".fonts", home / ".local" / "share" / "fonts", home / "Library" / "Fonts"]
-    for value in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
-        if value:
-            dirs.append(Path(value) / "fonts")
-    dirs += [Path("/Library/Fonts"), Path("/System/Library/Fonts")]
-    return dirs
+    from misen.typeset import font_search_dirs as _font_search_dirs
+
+    return _font_search_dirs()
 
 
 def discover_font(names=FONT_FILE_PREFERENCE, dirs: list[Path] | None = None) -> Path | None:
     """First preferred font file in the platform font folders: direct children first, then subfolders."""
-    folders = [d for d in (dirs if dirs is not None else font_search_dirs()) if d.is_dir()]
-    for name in names:
-        for folder in folders:
-            if (folder / name).is_file():
-                return folder / name
-    for name in names:
-        for folder in folders:
-            hit = next(iter(sorted(folder.rglob(name))), None)
-            if hit is not None and hit.is_file():
-                return hit
-    return None
+    from misen.typeset import discover_font as _discover_font
+
+    return _discover_font(names=names, dirs=dirs)
 
 
 def resolve_font(role: str = "title_bold", rig=None) -> Path | None:
     """Font for a typesetting role: ``typeset.font_paths`` in the rig first, then platform discovery."""
-    rig = rig or _load_rig()
-    configured = rig.get("typeset.font_paths") or {}
-    ordered = [configured.get(role)] + [v for k, v in configured.items() if k != role]
-    for value in ordered:
-        if value and Path(value).is_file():
-            return Path(value)
-    return discover_font()
+    from misen.typeset import resolve_font as _resolve_font
+
+    return _resolve_font(role=role, rig=rig)
 
 
-def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None) -> dict:
+def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None,
+                         preset="default_cream", badge=None, font_role=None,
+                         require_lossless: bool = True) -> dict:
     """Typeset the cover title over a delivery master inside the central cover safe zone (2:3)."""
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from misen.typeset import compose_poster_cover as _compose_poster_cover
 
-    if not title.strip():
-        raise ValueError("포스터에는 제목이 필요합니다.")
-    with Image.open(image_path) as source:
-        rgb = source.convert("RGB")
-    if size is None:
-        size = (rgb.width, round(rgb.width * 3 / 2))
-    size = (int(size[0]), int(size[1]))
-    if size[0] * 3 != size[1] * 2:
-        raise ValueError("포스터 크기는 2:3이어야 합니다.")
-    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS)
-    gradient = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(gradient)
-    for y in range(size[1] // 2, size[1]):
-        draw.line((0, y, size[0], y), fill=(10, 11, 34, round(225 * (2 * y / size[1] - 1))))
-    background = Image.alpha_composite(background.convert("RGBA"), gradient).convert("RGB")
-    draw = ImageDraw.Draw(background)
-    font_path = Path(font_path) if font_path else resolve_font("title_bold")
-    if font_path is None and any(ord(char) > 127 for char in title):
-        raise ValueError("한글 제목용 글꼴이 없습니다: rig.json typeset.font_paths.title_bold를 지정하세요.")
-
-    def load(points: int):
-        return ImageFont.truetype(str(font_path), points) if font_path else ImageFont.load_default(size=points)
-
-    points = max(12, round(size[0] * 0.08))
-    font = load(points)
-    width = draw.textlength(title, font=font)
-    if width >= size[0] * 0.60:
-        points = max(12, int(points * size[0] * 0.58 / width))
-        font = load(points)
-        while points > 12 and draw.textlength(title, font=font) >= size[0] * 0.60:
-            points -= max(1, points // 20)
-            font = load(points)
-    draw.text((size[0] // 2, round(size[1] * 0.86)), title, fill="#fff4d8", font=font, anchor="ms",
-              stroke_width=max(2, round(size[0] / 600)), stroke_fill="#231830")
-    output = Path(output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    receipt = {"ok": True, "title": title, "size": list(size), "font": font_path.name if font_path else None,
-               "font_points": points, "out_path": str(output)}
-    if output.suffix.lower() == ".webp":
-        data, webp = encode_webp(background)
-        _write_atomic(output, data)
-        receipt["webp"] = webp
-    else:
-        background.save(output, format="PNG")
-    receipt["out_sha256"] = sha256(output.read_bytes()).hexdigest()
-    return receipt
+    return _compose_poster_cover(image_path, title, output, size=size, font_path=font_path,
+                                 preset=preset, badge=badge, font_role=font_role,
+                                 require_lossless=require_lossless)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -1170,6 +1357,22 @@ def engine_contract(info: dict, graph: dict) -> None:
             raise ComfyUnavailable(f"서버 CrackStyleEngine {key}에 요청한 옵션이 없습니다.")
 
 
+def _hashed_names(payloads) -> list[str]:
+    """Server-side names ComfyClient.upload gives these PNG payloads."""
+    return ["crack_batch/" + sha256(payload).hexdigest() + ".png" for payload in payloads]
+
+
+async def _server_contract(client, info: dict, graph: dict, served: set[str]) -> None:
+    """Engine graphs are checked against the live engine sockets; pipeline graphs need every node class served."""
+    if "style" in graph:
+        return engine_contract(info, graph)
+    for name in sorted({node["class_type"] for node in graph.values()} - served):
+        found = await client.request("GET", "/object_info/" + name)
+        if not isinstance(found, dict) or not found.get(name):
+            raise ComfyUnavailable(f"ComfyUI에 {name} 노드가 없습니다.")
+        served.add(name)
+
+
 class ComfyClient:
     def __init__(self, session, base_url: str, form_factory):
         self.session = session
@@ -1264,8 +1467,9 @@ async def run_batch(client: ComfyClient, plan: dict, queue: list[dict], registry
                     root: Path, base: Path, phase: str, resume: bool, qa_path: Path) -> dict:
     """Render a plan phase. Covers stay text-free; titles are typeset later on the delivery master."""
     info = await client.request("GET", "/object_info/CrackStyleEngine")
-    if not isinstance(info, dict) or not info.get("CrackStyleEngine"):
+    if not isinstance(info, dict) or (not info.get("CrackStyleEngine") and not all(a.get("pipeline") for a in queue)):
         raise ComfyUnavailable("ComfyUI에 CrackStyleEngine이 없습니다.")
+    served: set[str] = set()
     out = root / "assets" / "media_upload" / "chunk_01"
     checkpoints = root / "crack_batch_checkpoint.json"
     stored = _read_json(checkpoints, {})
@@ -1281,11 +1485,13 @@ async def run_batch(client: ComfyClient, plan: dict, queue: list[dict], registry
     prepared = []
     for asset in queue:
         refs, key = _asset_context(asset, base, spec_hash, registry)
-        engine_contract(info, build_comfy_graph(asset, registry=registry))
-        prepared.append((asset, refs, key))
+        masks = pipeline_band_masks(asset)
+        await _server_contract(client, info, build_comfy_graph(asset, registry=registry, band_masks=_hashed_names(masks)),
+                               served)
+        prepared.append((asset, refs, key, masks))
     records = []
     out.mkdir(parents=True, exist_ok=True)
-    for asset, refs, key in prepared:
+    for asset, refs, key, masks in prepared:
         aid = asset["asset_id"]
         destination = out / (aid + ".webp")
         entry = stored.get(key, {})
@@ -1299,8 +1505,9 @@ async def run_batch(client: ComfyClient, plan: dict, queue: list[dict], registry
         _save_checkpoint(checkpoints, stored)
         count = len(asset.get("anchors", []))
         uploaded = [await client.upload(path.read_bytes()) for path in refs[:count]]
-        graph = build_comfy_graph(asset, registry=registry, uploaded_anchors=uploaded)
-        engine_contract(info, graph)
+        graph = build_comfy_graph(asset, registry=registry, uploaded_anchors=uploaded,
+                                  band_masks=[await client.upload(mask) for mask in masks])
+        await _server_contract(client, info, graph, served)
         data = await client.render(graph)
         for index, face in enumerate(asset.get("face_inpaint", [])):
             from PIL import Image
@@ -1363,9 +1570,9 @@ def dry_run_graphs(plan: dict, base: Path, phase: str, registry: dict) -> dict:
     graphs = {}
     for asset in sort_batch_queue(plan["assets"], phase):
         refs, _ = _asset_context(asset, base, plan["spec_hash"], registry)
-        names = ["crack_batch/" + sha256(path.read_bytes()).hexdigest() + ".png"
-                 for path in refs[:len(asset.get("anchors", []))]]
-        graphs[asset["asset_id"]] = build_comfy_graph(asset, registry=registry, uploaded_anchors=names)
+        names = _hashed_names(path.read_bytes() for path in refs[:len(asset.get("anchors", []))])
+        graphs[asset["asset_id"]] = build_comfy_graph(asset, registry=registry, uploaded_anchors=names,
+                                                      band_masks=_hashed_names(pipeline_band_masks(asset)))
     return {"ok": True, "phase": phase, "graphs": graphs}
 
 
@@ -1477,10 +1684,17 @@ def _typeset(a):
     if a.size:
         width, _, height = a.size.lower().partition("x")
         size = (int(width), int(height))
+    options = {
+        "size": size,
+        "preset": a.preset,
+        "badge": a.badge,
+        "font_role": a.font_role,
+        "require_lossless": not a.allow_lossy,
+    }
     if a.plan is None:
         if a.image is None or a.title is None or a.out is None:
             raise ValueError("typeset needs --image, --title and --out, or --plan")
-        return compose_poster_cover(a.image, a.title, a.out, size=size), 0
+        return compose_poster_cover(a.image, a.title, a.out, **options), 0
     plan, base = load_plan(a.plan)
     out = batch_output_dir(a.plan)
     posters = []
@@ -1491,7 +1705,7 @@ def _typeset(a):
         title = a.title or asset.get("poster_title", plan.get("title", ""))
         source = base / asset["poster_source"] if asset.get("poster_source") else out / (aid + ".webp")
         output = out / "posters" / (aid + ".png")
-        compose_poster_cover(source, title, output, size=size)
+        compose_poster_cover(source, title, output, **options)
         posters.append(str(output))
     if not posters:
         raise RenderFailed("선택한 Gate에 포스터 표지가 없습니다.")
@@ -1578,4 +1792,11 @@ def register(cli) -> None:
     typeset.add_argument("--title")
     typeset.add_argument("--out", type=Path, help="poster output (.png or .webp)")
     typeset.add_argument("--size", help="WxH, 2:3 (default: master width)")
+    typeset.add_argument("--preset", default="default_cream",
+                         help="preset name (default_cream, playful_pop, cool_editorial, noir_gold) or JSON file path")
+    typeset.add_argument("--badge", help="optional pill badge text above the title")
+    typeset.add_argument("--font-role", choices=("title_bold", "title_playful", "title_round", "title_heavy", "body"),
+                         help="override the preset font role")
+    typeset.add_argument("--allow-lossy", action="store_true",
+                         help="allow lossy VP8 fallback when lossless VP8L exceeds the WebP byte cap")
     plan_args(typeset, required=False)
