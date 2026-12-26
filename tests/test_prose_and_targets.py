@@ -759,6 +759,22 @@ class VisualMatrixTests(MisenTestCase):
         self.assertEqual(self.run_cli("crack", "visual-matrix", str(slots))[0], 0)
         self.assertEqual(self.run_cli("crack", "visual-matrix", str(self.tmp / "missing.json"))[0], 2)
 
+    def test_compiled_work_spec_preserves_block_c_slot_kinds(self) -> None:
+        slots = matrix_batch(13, 4, 3)
+        slots[-1] = {**slots[-1], "kind": "prop_insert"}
+        spec = crack.build_work_spec({"scenes": []}, {
+            "image_slots": slots,
+            "image_triggers": [{"trigger": f"카테고리{i}_상황{i}", "asset_id": s["asset_id"]} for i, s in enumerate(slots)],
+        })
+        report = crack.audit_visual_matrix_3block(spec["media_matrix"]["cuts"])
+        self.assertTrue(report["ok"], report["errors"])
+        plain_cut = matrix_batch(13, 4, 3)
+        plain_cut[-1] = {**plain_cut[-1], "kind": "cut"}
+        self.assertFalse(crack.audit_visual_matrix_3block(plain_cut)["ok"])
+        card_c = matrix_batch(13, 4, 3)
+        card_c[-1] = {**card_c[-1], "kind": "card"}
+        self.assertFalse(crack.audit_visual_matrix_3block(card_c)["ok"])
+
 
 class TriggerProbeTests(MisenTestCase):
     def test_a_complete_grid_gives_four_probes(self) -> None:

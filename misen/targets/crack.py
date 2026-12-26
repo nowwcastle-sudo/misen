@@ -865,9 +865,11 @@ def audit_visual_matrix_3block(slots: list[dict], policy: dict | None = None,
         elif block == "B":
             if not (slot.get("narrative_turn") is True or int(slot.get("cast_count") or 0) >= 2 or slot.get("prop_handoff")):
                 errors.append(f"{label}: Block B는 서사 전환·2P·소품 인계 중 하나가 필요합니다.")
-        elif slot.get("kind") not in BLOCK_C_KINDS or (int(slot.get("cast_count") or 0) > 0
-                                                       and slot.get("anatomy_risk") != "none"):
-            errors.append(f"{label}: Block C는 무대 배너·소품/충격 인서트(해부 위험 0)만 허용합니다.")
+        else:
+            slot_kind = slot.get("slot_kind") or slot.get("kind")
+            if slot_kind not in (BLOCK_C_KINDS | {"banner"}) or (int(slot.get("cast_count") or 0) > 0
+                                                                 and slot.get("anatomy_risk") != "none"):
+                errors.append(f"{label}: Block C는 무대 배너·소품/충격 인서트(해부 위험 0)만 허용합니다.")
     total = sum(counts.values())
     ratios = {BLOCK_KEYS[b]: round(counts[b] / total, 4) if total else 0.0 for b in BLOCK_KEYS}
     tolerance = float(pol["block_ratio_tolerance"])
