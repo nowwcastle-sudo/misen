@@ -1228,7 +1228,7 @@ class PipelineGraphTests(MisenTestCase):
         cases = {
             "unknown pipeline": {**self.SOLO, "pipeline": "missing"},
             "template outside the recipe": {**self.SOLO, "template": "X8"},
-            "age-gated safety": {**self.SOLO, "safety": "safe_alluring"},
+            "age-gated safety": {**self.SOLO, "safety": "adult_private"},
             "two-shot cover": {**self.DUO, "kind": "cover"},
             "character anchors": {**self.SOLO, "anchors": ["anchors/a.png"]},
             "unsupported aspect": {**self.SOLO, "aspect": "16:9"},

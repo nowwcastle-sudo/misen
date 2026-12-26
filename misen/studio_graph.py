@@ -263,27 +263,47 @@ def pipeline_band_masks(asset: dict) -> list[bytes]:
     if not asset.get("pipeline") or pipeline_mode(asset) != "duo":
         return []
     recipe = pipeline_recipe(asset)
+    duo_cfg = recipe["modes"]["duo"]
+    if duo_cfg.get("region_mode", "set_mask") == "set_area":
+        return []
     _, (width, height), _ = _pipeline_sizes(recipe, asset)
-    return [band_mask_png(width, height, band) for band in recipe["modes"]["duo"]["bands"]]
+    return [band_mask_png(width, height, band) for band in duo_cfg["bands"]]
 
 
 def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
-    """Two-pass graph from a profile ``pipelines`` recipe: compose small with the style reference, upscale the
-    latent, refine on the fast UNet, then upscale the pixels. Weights and prompt triggers come from the registry."""
+    """Two-pass graph from a profile ``pipelines`` recipe: compose small, upscale the latent, refine, then
+    upscale the pixels. Supports SnapRef or ``style_ref_mode='none'`` (unmerged base UNET + LoRA stack) and
+    ``set_mask`` or two-pass scaled ``set_area`` regional conditioning for two-shots."""
     kind, mode, recipe = asset.get("kind", "cut"), pipeline_mode(asset), pipeline_recipe(asset)
+    profile = resolve_profile(asset.get("template"))
     aid = asset.get("asset_id")
     try:
         stage1, stage2 = recipe["modes"][mode]["stage1"], recipe["modes"][mode]["stage2"]
         (w1, h1), (wm, hm), (w2, h2) = _pipeline_sizes(recipe, asset)
-        # A CFG 1.0 pass ignores the negative prompt, so cuts that depend on it are refused.
-        if asset.get("safety", "safe_clothed") in AGE_GATED:
-            raise ValueError(f"{aid}: 성인 외형 검수 프리셋은 CFG 1.0 마감 패스가 있는 pipeline으로 그릴 수 없습니다.")
+        safety = asset.get("safety", "safe_clothed")
+        # A CFG 1.0 pass ignores the negative prompt.
+        if safety == "adult_private" and (stage1["cfg"] <= 1.0 or stage2["cfg"] <= 1.0):
+            raise ValueError(f"{aid}: adult_private 프리셋은 CFG 1.0 패스가 있는 pipeline으로 그릴 수 없습니다.")
+        if safety == "safe_alluring" and not (
+            stage1["cfg"] >= 3.8 and (stage2["cfg"] >= 1.5 or stage2["denoise"] <= 0.42)
+        ):
+            raise ValueError(
+                f"{aid}: safe_alluring 프리셋은 1단계 CFG 3.8 이상이고 "
+                "2단계 CFG 1.5 이상 또는 denoise 0.42 이하일 때만 허용됩니다."
+            )
         if kind in {"cover", "ending"} and stage1["cfg"] < 3.8:
             raise ValueError(f"{aid}: 표지·엔딩은 1단계가 CFG 3.8 이상인 1인 구도로만 그립니다.")
         if asset.get("anchors"):
             raise ValueError(f"{aid}: pipeline 컷은 인물 참조(anchors)를 쓰지 않습니다.")
         template, _, _ = _tier_inputs(asset, registry)
         style = registry["templates"][template]
+        style_ref_mode = recipe.get("style_ref_mode", "snapref")
+        if style_ref_mode not in {"snapref", "none"}:
+            raise ValueError(f"{aid}: 지원하지 않는 style_ref_mode입니다: {style_ref_mode!r}")
+        duo_cfg = recipe["modes"].get("duo", {})
+        duo_mode = duo_cfg.get("region_mode", "set_mask")
+        if duo_mode not in {"set_mask", "set_area"}:
+            raise ValueError(f"{aid}: 지원하지 않는 duo region_mode입니다: {duo_mode!r}")
         combined, negative, state, _, _ = _prompt_slots(asset, kind)
         head = _join(style.get("trig", ""), recipe.get("quality_tags", ""))
         tag = recipe.get("safety_tag", "")
@@ -294,60 +314,136 @@ def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
         clip = _add(graph, "clip", "CLIPLoader", clip_name=registry["default_clip"], type=registry["default_clip_type"])
         vae = _add(graph, "vae", "VAELoader", vae_name=registry["default_vae"])
 
-        def model(which: str, weight: float) -> list:
-            if which + "_unet" not in graph:
-                _add(graph, which + "_unet", "UNETLoader", unet_name=style[which + "_unet_merged"],
-                     weight_dtype=style.get("weight_dtype", "fp8_e4m3fn"))
-            key = f"{which}_model{round(weight * 100)}"
-            if key not in graph:
-                _add(graph, key, "LoraLoaderModelOnly", model=[which + "_unet", 0],
-                     lora_name=recipe["detailer_lora"], strength_model=weight)
-            return [key, 0]
+        def _lora_entries() -> list[tuple[str, float]]:
+            if "lora_stack" in recipe:
+                raw = recipe["lora_stack"]
+            elif style.get("loras"):
+                raw = style["loras"]
+            else:
+                short = template_in_profile(profile, template)
+                raw = [
+                    item for item in profile.get("style_loras", [])
+                    if not item.get("templates") or short in item.get("templates", [])
+                ]
+            entries: list[tuple[str, float]] = []
+            for item in raw:
+                if isinstance(item, dict):
+                    entries.append((item["name"], float(item.get("weight", 1.0))))
+                elif isinstance(item, (list, tuple)) and len(item) == 2:
+                    entries.append((str(item[0]), float(item[1])))
+                else:
+                    raise ValueError(f"{aid}: 잘못된 lora_stack 항목입니다: {item!r}")
+            return entries
 
-        refs = None
-        for index, ref in enumerate(style.get("refs", [])):
-            loaded = _add(graph, f"ref{index}", "LoadImage", image=ref)
-            refs = _add(graph, f"ref_batch{index}", "ImageBatch", image1=refs, image2=loaded) if refs else loaded
-        if refs is None:
-            raise ValueError(f"{aid}: 템플릿에 화풍 참조(refs)가 없습니다.")
-        composer = _add(graph, "snap", "SnapRef", model=model(stage1["unet"], stage1["detailer"]), clip=clip, vae=vae,
-                        image=refs, adapter=registry["default_snapref_adapter"], mode="style", ref_in_uncond=False,
-                        ref_megapixels=stage1["ref_megapixels"], strength=0.0, ref_caption="", ref_guidance_on=False,
-                        use_batch=True, multi_layout="stitch", weight_1=1.0, weight_2=1.0, weight_3=1.0, fidelity=1.0)
+        def model(which: str, weight: float | None) -> list:
+            merged_key = which + "_unet_merged"
+            if which + "_unet" not in graph:
+                if merged_key in style:
+                    unet_name = style[merged_key]
+                    chain_base = _add(graph, which + "_unet", "UNETLoader", unet_name=unet_name,
+                                      weight_dtype=style.get("weight_dtype", "fp8_e4m3fn"))
+                else:
+                    unet_name = style.get("unet") or style.get("base_checkpoint") or profile.get("base_checkpoint")
+                    if not unet_name:
+                        raise KeyError(merged_key)
+                    chain_base = _add(graph, which + "_unet", "UNETLoader", unet_name=unet_name,
+                                      weight_dtype=style.get("weight_dtype", "fp8_e4m3fn"))
+                    for idx, (lora_name, lora_weight) in enumerate(_lora_entries()):
+                        chain_base = _add(graph, f"{which}_lora{idx}", "LoraLoaderModelOnly",
+                                          model=chain_base, lora_name=lora_name, strength_model=lora_weight)
+            # Find the tail of the unet (+ optional unmerged lora stack) chain for this slot.
+            base_link = [which + "_unet", 0]
+            if merged_key not in style:
+                count = len(_lora_entries())
+                if count > 0:
+                    base_link = [f"{which}_lora{count - 1}", 0]
+            detailer_lora = recipe.get("detailer_lora")
+            if detailer_lora and weight is not None:
+                key = f"{which}_model{round(weight * 100)}"
+                if key not in graph:
+                    _add(graph, key, "LoraLoaderModelOnly", model=base_link,
+                         lora_name=detailer_lora, strength_model=weight)
+                return [key, 0]
+            return base_link
+
+        stage1_unet = stage1.get("unet", "pure")
+        stage2_unet = stage2.get("unet", "flash")
+        if style_ref_mode == "snapref":
+            refs = None
+            for index, ref in enumerate(style.get("refs", [])):
+                loaded = _add(graph, f"ref{index}", "LoadImage", image=ref)
+                refs = _add(graph, f"ref_batch{index}", "ImageBatch", image1=refs, image2=loaded) if refs else loaded
+            if refs is None:
+                raise ValueError(f"{aid}: 템플릿에 화풍 참조(refs)가 없습니다.")
+            composer = _add(graph, "snap", "SnapRef", model=model(stage1_unet, stage1.get("detailer")),
+                            clip=clip, vae=vae, image=refs, adapter=registry["default_snapref_adapter"],
+                            mode="style", ref_in_uncond=False, ref_megapixels=stage1["ref_megapixels"],
+                            strength=0.0, ref_caption="", ref_guidance_on=False, use_batch=True,
+                            multi_layout="stitch", weight_1=1.0, weight_2=1.0, weight_3=1.0, fidelity=1.0)
+        else:
+            composer = model(stage1_unet, stage1.get("detailer"))
         positive = _add(graph, "positive", "CLIPTextEncode", clip=clip, text=_join(
             head, guard, combined, *(asset.get(key, "") for key in ("costume", "pose", "expression")),
             asset.get("bg", asset.get("background", "")), state))
+        positive_s1 = positive
+        positive_s2 = positive
         negative = _add(graph, "negative", "CLIPTextEncode", clip=clip,
                         text=_join(base_negative.replace("{neg_style}", style.get("neg_style", "")), negative))
         if mode == "duo":
             regions = asset.get("regions")
             if not isinstance(regions, list) or len(regions) != 2 or not all(isinstance(r, str) and r.strip() for r in regions):
                 raise ValueError(f"{aid}: pipeline 2인 컷에는 regions(왼쪽·오른쪽 인물 묘사 두 개)가 필요합니다.")
-            if len(band_masks) != 2:
-                raise ValueError(f"{aid}: 2인 컷의 영역 마스크 두 장이 필요합니다.")
             lint = _lint()
-            for index, (text, mask) in enumerate(zip(regions, band_masks)):
-                findings = lint.lint_prompt(safety=asset.get("safety", "safe_clothed"), character=text, costume="",
+            for text in regions:
+                findings = lint.lint_prompt(safety=safety, character=text, costume="",
                                             bg="contextual scenery", kind="cut", strict_adult_gate=True)
                 if not findings["ok"]:
                     raise ValueError("; ".join(findings["errors"]))
-                area = _add(graph, f"band_mask{index}", "ImageToMask", channel="red",
-                            image=_add(graph, f"band{index}", "LoadImage", image=mask))
-                region = _add(graph, f"region{index}", "CLIPTextEncode", clip=clip, text=_join(head, text))
-                region = _add(graph, f"region_area{index}", "ConditioningSetMask", conditioning=region, mask=area,
-                              strength=recipe["modes"]["duo"]["region_strength"], set_cond_area="default")
-                positive = _add(graph, f"region_join{index}", "ConditioningCombine", conditioning_1=positive,
-                                conditioning_2=region)
+            if duo_mode == "set_mask":
+                if len(band_masks) != 2:
+                    raise ValueError(f"{aid}: 2인 컷의 영역 마스크 두 장이 필요합니다.")
+                for index, (text, mask) in enumerate(zip(regions, band_masks)):
+                    area = _add(graph, f"band_mask{index}", "ImageToMask", channel="red",
+                                image=_add(graph, f"band{index}", "LoadImage", image=mask))
+                    region = _add(graph, f"region{index}", "CLIPTextEncode", clip=clip, text=_join(head, text))
+                    region = _add(graph, f"region_area{index}", "ConditioningSetMask", conditioning=region, mask=area,
+                                  strength=duo_cfg["region_strength"], set_cond_area="default")
+                    positive = _add(graph, f"region_join{index}", "ConditioningCombine", conditioning_1=positive,
+                                    conditioning_2=region)
+                positive_s1 = positive
+                positive_s2 = positive
+            else:
+                area_strength = float(duo_cfg.get("region_strength", 0.82))
+                region_nodes = [
+                    _add(graph, f"region{index}", "CLIPTextEncode", clip=clip, text=_join(head, text))
+                    for index, text in enumerate(regions)
+                ]
+                s1_boxes = ((0, 0, w1 // 2, h1), (w1 // 2, 0, w1 - w1 // 2, h1))
+                s2_boxes = ((0, 0, wm // 2, hm), (wm // 2, 0, wm - wm // 2, hm))
+                for index, (x, y, rw, rh) in enumerate(s1_boxes):
+                    area = _add(graph, f"region_area_s1_{index}", "ConditioningSetArea",
+                                conditioning=region_nodes[index], width=rw, height=rh, x=x, y=y,
+                                strength=area_strength)
+                    positive_s1 = _add(graph, f"region_join_s1_{index}", "ConditioningCombine",
+                                       conditioning_1=positive_s1, conditioning_2=area)
+                for index, (x, y, rw, rh) in enumerate(s2_boxes):
+                    area = _add(graph, f"region_area_s2_{index}", "ConditioningSetArea",
+                                conditioning=region_nodes[index], width=rw, height=rh, x=x, y=y,
+                                strength=area_strength)
+                    positive_s2 = _add(graph, f"region_join_s2_{index}", "ConditioningCombine",
+                                       conditioning_1=positive_s2, conditioning_2=area)
         seed = asset.get("seed", 42)
+        stage2_seed = (seed + int(stage2.get("seed_offset", 0))) % 2**64
         latent = _add(graph, "latent", "EmptyLatentImage", width=w1, height=h1, batch_size=1)
-        latent = _add(graph, "compose", "KSampler", model=composer, positive=positive, negative=negative,
+        latent = _add(graph, "compose", "KSampler", model=composer, positive=positive_s1, negative=negative,
                       latent_image=latent, seed=seed, steps=stage1["steps"], cfg=stage1["cfg"],
                       sampler_name=stage1["sampler_name"], scheduler=stage1["scheduler"], denoise=1.0)
         latent = _add(graph, "latent_up", "LatentUpscale", samples=latent, upscale_method="bislerp", width=wm,
                       height=hm, crop="disabled")
-        latent = _add(graph, "refine", "KSampler", model=model("flash", stage2["detailer"]), positive=positive,
-                      negative=negative, latent_image=latent, seed=seed, steps=stage2["steps"], cfg=stage2["cfg"],
-                      sampler_name=stage2["sampler_name"], scheduler=stage2["scheduler"], denoise=stage2["denoise"])
+        latent = _add(graph, "refine", "KSampler", model=model(stage2_unet, stage2.get("detailer")),
+                      positive=positive_s2, negative=negative, latent_image=latent, seed=stage2_seed,
+                      steps=stage2["steps"], cfg=stage2["cfg"], sampler_name=stage2["sampler_name"],
+                      scheduler=stage2["scheduler"], denoise=stage2["denoise"])
         image = _add(graph, "decode", "VAEDecodeTiled", samples=latent, vae=vae, tile_size=512, overlap=64,
                      temporal_size=64, temporal_overlap=8)
         image = _add(graph, "upscale", "ImageUpscaleWithModel", image=image, upscale_model=_add(
@@ -1131,96 +1227,34 @@ FONT_FILE_PREFERENCE = (
 
 def font_search_dirs() -> list[Path]:
     """Platform font folders, found from the environment rather than fixed drive paths."""
-    dirs: list[Path] = []
-    if os.environ.get("WINDIR"):
-        dirs.append(Path(os.environ["WINDIR"]) / "Fonts")
-    if os.environ.get("LOCALAPPDATA"):
-        dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Fonts")
-    home = Path.home()
-    dirs += [home / ".fonts", home / ".local" / "share" / "fonts", home / "Library" / "Fonts"]
-    for value in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":"):
-        if value:
-            dirs.append(Path(value) / "fonts")
-    dirs += [Path("/Library/Fonts"), Path("/System/Library/Fonts")]
-    return dirs
+    from misen.typeset import font_search_dirs as _font_search_dirs
+
+    return _font_search_dirs()
 
 
 def discover_font(names=FONT_FILE_PREFERENCE, dirs: list[Path] | None = None) -> Path | None:
     """First preferred font file in the platform font folders: direct children first, then subfolders."""
-    folders = [d for d in (dirs if dirs is not None else font_search_dirs()) if d.is_dir()]
-    for name in names:
-        for folder in folders:
-            if (folder / name).is_file():
-                return folder / name
-    for name in names:
-        for folder in folders:
-            hit = next(iter(sorted(folder.rglob(name))), None)
-            if hit is not None and hit.is_file():
-                return hit
-    return None
+    from misen.typeset import discover_font as _discover_font
+
+    return _discover_font(names=names, dirs=dirs)
 
 
 def resolve_font(role: str = "title_bold", rig=None) -> Path | None:
     """Font for a typesetting role: ``typeset.font_paths`` in the rig first, then platform discovery."""
-    rig = rig or _load_rig()
-    configured = rig.get("typeset.font_paths") or {}
-    ordered = [configured.get(role)] + [v for k, v in configured.items() if k != role]
-    for value in ordered:
-        if value and Path(value).is_file():
-            return Path(value)
-    return discover_font()
+    from misen.typeset import resolve_font as _resolve_font
+
+    return _resolve_font(role=role, rig=rig)
 
 
-def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None) -> dict:
+def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None,
+                         preset="default_cream", badge=None, font_role=None,
+                         require_lossless: bool = True) -> dict:
     """Typeset the cover title over a delivery master inside the central cover safe zone (2:3)."""
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from misen.typeset import compose_poster_cover as _compose_poster_cover
 
-    if not title.strip():
-        raise ValueError("포스터에는 제목이 필요합니다.")
-    with Image.open(image_path) as source:
-        rgb = source.convert("RGB")
-    if size is None:
-        size = (rgb.width, round(rgb.width * 3 / 2))
-    size = (int(size[0]), int(size[1]))
-    if size[0] * 3 != size[1] * 2:
-        raise ValueError("포스터 크기는 2:3이어야 합니다.")
-    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS)
-    gradient = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(gradient)
-    for y in range(size[1] // 2, size[1]):
-        draw.line((0, y, size[0], y), fill=(10, 11, 34, round(225 * (2 * y / size[1] - 1))))
-    background = Image.alpha_composite(background.convert("RGBA"), gradient).convert("RGB")
-    draw = ImageDraw.Draw(background)
-    font_path = Path(font_path) if font_path else resolve_font("title_bold")
-    if font_path is None and any(ord(char) > 127 for char in title):
-        raise ValueError("한글 제목용 글꼴이 없습니다: rig.json typeset.font_paths.title_bold를 지정하세요.")
-
-    def load(points: int):
-        return ImageFont.truetype(str(font_path), points) if font_path else ImageFont.load_default(size=points)
-
-    points = max(12, round(size[0] * 0.08))
-    font = load(points)
-    width = draw.textlength(title, font=font)
-    if width >= size[0] * 0.60:
-        points = max(12, int(points * size[0] * 0.58 / width))
-        font = load(points)
-        while points > 12 and draw.textlength(title, font=font) >= size[0] * 0.60:
-            points -= max(1, points // 20)
-            font = load(points)
-    draw.text((size[0] // 2, round(size[1] * 0.86)), title, fill="#fff4d8", font=font, anchor="ms",
-              stroke_width=max(2, round(size[0] / 600)), stroke_fill="#231830")
-    output = Path(output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    receipt = {"ok": True, "title": title, "size": list(size), "font": font_path.name if font_path else None,
-               "font_points": points, "out_path": str(output)}
-    if output.suffix.lower() == ".webp":
-        data, webp = encode_webp(background)
-        _write_atomic(output, data)
-        receipt["webp"] = webp
-    else:
-        background.save(output, format="PNG")
-    receipt["out_sha256"] = sha256(output.read_bytes()).hexdigest()
-    return receipt
+    return _compose_poster_cover(image_path, title, output, size=size, font_path=font_path,
+                                 preset=preset, badge=badge, font_role=font_role,
+                                 require_lossless=require_lossless)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -1650,10 +1684,17 @@ def _typeset(a):
     if a.size:
         width, _, height = a.size.lower().partition("x")
         size = (int(width), int(height))
+    options = {
+        "size": size,
+        "preset": a.preset,
+        "badge": a.badge,
+        "font_role": a.font_role,
+        "require_lossless": not a.allow_lossy,
+    }
     if a.plan is None:
         if a.image is None or a.title is None or a.out is None:
             raise ValueError("typeset needs --image, --title and --out, or --plan")
-        return compose_poster_cover(a.image, a.title, a.out, size=size), 0
+        return compose_poster_cover(a.image, a.title, a.out, **options), 0
     plan, base = load_plan(a.plan)
     out = batch_output_dir(a.plan)
     posters = []
@@ -1664,7 +1705,7 @@ def _typeset(a):
         title = a.title or asset.get("poster_title", plan.get("title", ""))
         source = base / asset["poster_source"] if asset.get("poster_source") else out / (aid + ".webp")
         output = out / "posters" / (aid + ".png")
-        compose_poster_cover(source, title, output, size=size)
+        compose_poster_cover(source, title, output, **options)
         posters.append(str(output))
     if not posters:
         raise RenderFailed("선택한 Gate에 포스터 표지가 없습니다.")
@@ -1751,4 +1792,11 @@ def register(cli) -> None:
     typeset.add_argument("--title")
     typeset.add_argument("--out", type=Path, help="poster output (.png or .webp)")
     typeset.add_argument("--size", help="WxH, 2:3 (default: master width)")
+    typeset.add_argument("--preset", default="default_cream",
+                         help="preset name (default_cream, playful_pop, cool_editorial, noir_gold) or JSON file path")
+    typeset.add_argument("--badge", help="optional pill badge text above the title")
+    typeset.add_argument("--font-role", choices=("title_bold", "title_playful", "title_round", "title_heavy", "body"),
+                         help="override the preset font role")
+    typeset.add_argument("--allow-lossy", action="store_true",
+                         help="allow lossy VP8 fallback when lossless VP8L exceeds the WebP byte cap")
     plan_args(typeset, required=False)

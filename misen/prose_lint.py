@@ -23,6 +23,11 @@ import statistics
 import unicodedata
 from typing import Any
 
+from misen.prose_discourse import (
+    focal_subject_dispersion,
+    paragraph_cadence_uniformity,
+    present_cast_dialogue_leak,
+)
 from misen.rig import read_resource_json
 
 DEFAULT_THRESHOLDS: dict = {
@@ -50,6 +55,12 @@ DEFAULT_THRESHOLDS: dict = {
     "humanize_c12_comma_per_1k_max": 25.0,
     "humanize_e4_short_sentence_ratio_max": 0.8,
     "humanize_translationese_per_2k_max": 1.0,
+    # discourse diagnostics (prose_discourse)
+    "focal_subject_min_distinct": 4,
+    "focal_subject_max_share_min": 0.34,
+    "focal_subject_min_sentences": 6,
+    "paragraph_cadence_min_run": 5,
+    "paragraph_cadence_cv_min": 0.14,
     # dialogue (M4)
     "voice_attribution_min": 0.80,
     "voice_min_lines_per_speaker": 4,
@@ -92,7 +103,10 @@ THRESHOLD_TAGS: dict[str, str] = {
     "craft_allow_per_10k_max": "HARD", "humanize_f1_degree_adverbs_per_1k_max": "STYLE",
     "humanize_f4_nominalization_per_1k_max": "STYLE", "humanize_j3_dash_per_1k_max": "STYLE",
     "humanize_c12_comma_per_1k_max": "STYLE", "humanize_e4_short_sentence_ratio_max": "STYLE",
-    "humanize_translationese_per_2k_max": "STYLE", "voice_attribution_min": "HARD", "voice_min_lines_per_speaker": "HARD",
+    "humanize_translationese_per_2k_max": "STYLE", "focal_subject_min_distinct": "CAL",
+    "focal_subject_max_share_min": "CAL", "focal_subject_min_sentences": "CAL",
+    "paragraph_cadence_min_run": "CAL", "paragraph_cadence_cv_min": "CAL",
+    "voice_attribution_min": "HARD", "voice_min_lines_per_speaker": "HARD",
     "ending_js_distance_min": "CAL", "costless_qa_run_max": "심사", "submerged_facts_min": "HARD",
     "conflicts_min": "GENRE", "conflicts_warn_min": "GENRE", "four_corner_min_vectors": "GENRE",
     "four_corner_warn_min_vectors": "GENRE", "forbid_everyday_surface_goal": "GENRE",
@@ -117,8 +131,8 @@ FICTION_EXEMPTION_LIST: dict[str, str] = {
     "D-1": "non_exempt", "D-2": "non_exempt", "D-3": "non_exempt", "W-slop": "non_exempt",
 }
 FICTION_EXEMPTION_NOTES: dict[str, str] = {
-    "E-1": "100자+ 장문 처방 완전 면제. 리듬은 sentence_byte_cv_min HARD가 지킨다",
-    "E-2": "동일 종결 반복은 밀도 WARN. 3연속은 ending_3streak HARD",
+    "E-1": "100자+ 장문 처방 완전 면제. 리듬은 sentence_byte_cv_min STYLE이 지킨다",
+    "E-2": "동일 종결 반복은 밀도 WARN. 3연속은 ending_3streak STYLE",
     "E-3": "문단 공식", "E-4": "단문 일변도 비율 humanize_e4_short_sentence_ratio_max",
     "E-5": "쉼표 분절 길이", "E-6": "쉼표 전후 구문 다양성",
     "F-1": "정도부사 humanize_f1_degree_adverbs_per_1k_max", "F-2": "동의어 이중 수식", "F-3": "기능+역할 복합구",
@@ -241,18 +255,24 @@ FICTION_SLOP_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 C11_COMMA_RE = re.compile(r"[가-힣]+(?:고|며|지만|면서|아서|어서|는데),\s+")
 PRONOUN_OVERUSE_RE = re.compile(r"(?<![가-힣])(?:그가|그녀가|그의|그녀의|그를|그녀를|그녀는|그는)(?![가-힣])")
-ANTITHESIS_RE = re.compile(r"(?:[가-힣]+\s+아니라|것이\s+아니라|것은\s+아니다)")
+ANTITHESIS_RE = re.compile(
+    r"(?:(?<![가-힣])단순한\s+[가-힣A-Za-z0-9\s]{1,20}?[이가]\s+아니라"
+    r"|[가-힣]+(?:이|가|은|는)(?<!뿐만이)(?<!뿐이)\s+아니라"
+    r"|(?<!그게\s)(?<!이게\s)(?<!저게\s)(?:것이\s+아니라|것은\s+아니다))"
+)
 QUOTE_SPLIT_RE = re.compile(r'["“‘「『][^"”’」』\n]{1,300}["”’」』]')
 
 
 def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
     """Audit Korean narrative prose for humanize-korean S1/S2 & fiction AI-slop tells (narration only)."""
-    cleaned = CODE_FENCE_RE.sub("\n", text or "")
-    # Remove speaker-line dialogue and header/tag metadata lines so character speech & spec headers are preserved.
+    cleaned = HTML_COMMENT_RE.sub("", CODE_FENCE_RE.sub("\n", text or ""))
+    # Remove speaker-line dialogue, script lines (이름: 대사), and header/tag metadata lines so speech is preserved.
     narr_lines = []
     for raw in cleaned.splitlines():
         ln = raw.strip()
-        if not ln or ln.startswith(("#", "|", "```", ">")) or re.match(r"^\*\*[^*]+\*\*\s*\|", ln):
+        if not ln or ln.startswith(("#", "|", "```", ">")) or SPEAKER_LINE_RE.match(ln):
+            continue
+        if not QUOTE_RE.match(ln) and SCRIPT_LINE_RE.match(ln):
             continue
         stripped = QUOTE_SPLIT_RE.sub(" ", ln).strip()
         if stripped:
@@ -452,29 +472,43 @@ def prepare_text(text: str) -> dict:
     narration_file_lines: list[int] = []
     dialogue: list[dict] = []
     paragraphs: list[tuple[str | None, list[str]]] = []
+    paragraph_lines: list[int | None] = []
     scene: str | None = None
     current: list[str] = []
+    current_start_line: int | None = None
     for file_line, raw_line in enumerate(body.splitlines(), 1):
         marks = SCENE_MARK_RE.findall(raw_line)
         if marks:
             if current:
                 paragraphs.append((scene, current))
+                paragraph_lines.append(current_start_line)
                 current = []
+                current_start_line = None
             scene = marks[-1]
         line = HTML_COMMENT_RE.sub("", raw_line).strip()
         if not line:
             if current:
                 paragraphs.append((scene, current))
+                paragraph_lines.append(current_start_line)
                 current = []
+                current_start_line = None
             continue
         if line.startswith(("#", "|", ">", "---", "***", "===")):
             continue
+        if not current:
+            current_start_line = file_line
         current.append(line)
         speaker_match = SPEAKER_LINE_RE.match(line)
         if speaker_match:
             utterance = speaker_match.group(2).strip().strip(QUOTE_CHARS).strip()
             dialogue.append({"scene": scene, "text": utterance, "speaker": speaker_match.group(1).strip()})
             continue
+        if not QUOTE_RE.match(line):
+            script_match = SCRIPT_LINE_RE.match(line)
+            if script_match:
+                utterance = script_match.group(2).strip().strip(QUOTE_CHARS).strip()
+                dialogue.append({"scene": scene, "text": utterance, "speaker": script_match.group(1).strip()})
+                continue
         for quote in QUOTE_RE.finditer(line):
             dialogue.append({"scene": scene, "text": quote.group(0)[1:-1].strip(), "speaker": None})
         stripped = QUOTE_RE.sub(" ", line).strip()
@@ -483,6 +517,7 @@ def prepare_text(text: str) -> dict:
             narration_file_lines.append(file_line)
     if current:
         paragraphs.append((scene, current))
+        paragraph_lines.append(current_start_line)
     sentences: list[dict] = []
     for line_no, (scene_id, line) in enumerate(narration_lines):
         for piece in SENT_SPLIT_RE.split(line):
@@ -498,6 +533,7 @@ def prepare_text(text: str) -> dict:
         "sentences": sentences,
         "dialogue": dialogue,
         "paragraphs": paragraphs,
+        "paragraph_lines": paragraph_lines,
         "allows": allows,
         "mode": mode_match.group(1) if mode_match else None,
         "novel_blocks": blocks,
@@ -794,6 +830,70 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
     style("humanize_translationese_per_2k", overlay["translationese_per_2k"] <= th["humanize_translationese_per_2k_max"],
           overlay["translationese_per_2k"], th["humanize_translationese_per_2k_max"], "번역투 세트 밀도 초과",
           spans_where(lambda s: [n for n, pat in TRANSLATIONESE_PATTERNS if re.search(pat, s)]))
+
+    fsd = focal_subject_dispersion(
+        doc["sentences"],
+        cards=cards,
+        min_distinct=int(th["focal_subject_min_distinct"]),
+        max_share_ceiling=float(th["focal_subject_max_share_min"]),
+        min_explicit_sentences=int(th["focal_subject_min_sentences"]),
+    )
+    report["metrics"]["focal_subject_dispersion"] = fsd
+    if fsd["explicit_subject_count"] >= th["focal_subject_min_sentences"] or fsd["dispersed"]:
+        _warn(
+            gates, "focal_subject_dispersion", fsd["ok"], fsd["max_share"],
+            th["focal_subject_max_share_min"],
+            f"초점 주어 분산: 고유 주어 {fsd['distinct_subjects']}개, 최대 비중 {fsd['max_share']} "
+            f"({', '.join(list(fsd['subject_counts'])[:5])})",
+            tag="CAL",
+        )
+        if not fsd["ok"] and fsd["spans"]:
+            gates[-1]["spans"] = fsd["spans"]
+    else:
+        _gate(gates, "focal_subject_dispersion", "SKIP", fsd["max_share"],
+              th["focal_subject_max_share_min"], "CAL",
+              f"명시 비신체 주어 문장 {fsd['explicit_subject_count']}개")
+
+    pcu = paragraph_cadence_uniformity(
+        doc["paragraphs"],
+        min_run=int(th["paragraph_cadence_min_run"]),
+        cv_max=float(th["paragraph_cadence_cv_min"]),
+        paragraph_lines=doc.get("paragraph_lines"),
+    )
+    report["metrics"]["paragraph_cadence_uniformity"] = pcu
+    if pcu["paragraph_count"] >= th["paragraph_cadence_min_run"]:
+        _warn(
+            gates, "paragraph_cadence_uniformity", pcu["ok"], pcu["min_run_cv"],
+            th["paragraph_cadence_cv_min"],
+            f"문단 길이 균일 구간 {len(pcu['uniform_runs'])}개 (최소 CV={pcu['min_run_cv']})",
+            tag="CAL",
+        )
+        if not pcu["ok"] and pcu["spans"]:
+            gates[-1]["spans"] = pcu["spans"]
+    else:
+        _gate(gates, "paragraph_cadence_uniformity", "SKIP", pcu["min_run_cv"],
+              th["paragraph_cadence_cv_min"], "CAL",
+              f"서술 문단 {pcu['paragraph_count']}개")
+
+    pcd = present_cast_dialogue_leak(text, cards, extract_utterances_fn=extract_attributed_utterances)
+    report["metrics"]["present_cast_dialogue_leak"] = pcd
+    if pcd["status"] == "SKIP":
+        _gate(gates, "present_cast_dialogue_leak", "SKIP", 0, 0, "HARD", "present_cast 미선언")
+    elif pcd["locked"]:
+        _hard(
+            gates, "present_cast_dialogue_leak", pcd["ok"], len(pcd["leaks"]), 0,
+            "부재 인물 대사 출현: " + ", ".join(sorted({item["speaker"] for item in pcd["leaks"]})),
+        )
+        if not pcd["ok"] and pcd["spans"]:
+            gates[-1]["spans"] = pcd["spans"]
+    else:
+        _warn(
+            gates, "present_cast_dialogue_leak", pcd["ok"], len(pcd["leaks"]), 0,
+            "부재 인물 대사 출현(미잠금): " + ", ".join(sorted({item["speaker"] for item in pcd["leaks"]})),
+            tag="CAL",
+        )
+        if not pcd["ok"] and pcd["spans"]:
+            gates[-1]["spans"] = pcd["spans"]
 
     parataxis = []
     if mode == "subtractive":
@@ -1257,7 +1357,45 @@ def _quiet_transition_scenes(scenes: list[dict], th: dict) -> tuple[set[int], li
 
 
 CARD_STAGES = ("outline", "locked")
+VALID_CARD_MODES = ("novel", "crack_compile", "dual", "crack_direct")
 OUTLINE_NOTE = " (outline 단계 WARN — 초고 전 --stage locked에서 HARD)"
+
+
+def _check_present_cast_types(scenes: list[dict]) -> list[str]:
+    problems: list[str] = []
+    for scene in scenes:
+        if "present_cast" not in scene:
+            continue
+        pc = scene["present_cast"]
+        if not isinstance(pc, list) or any(not isinstance(item, str) or not item.strip() for item in pc):
+            problems.append(f"{scene.get('id')}: present_cast는 비어 있지 않은 문자열 배열이어야 함")
+    return problems
+
+
+def _check_interlocking_order(scenes: list[dict]) -> tuple[bool, list[str]]:
+    has_interlocking = any(
+        any(key in s for key in ("interlocking_trigger", "resolution_trigger", "inciting_event"))
+        for s in scenes
+    )
+    if not has_interlocking:
+        return False, []
+    problems: list[str] = []
+    for scene in scenes:
+        sid = scene.get("id")
+        for key in ("interlocking_trigger", "resolution_trigger", "inciting_event"):
+            if key in scene and scene[key] is not None:
+                if not isinstance(scene[key], str) or not scene[key].strip():
+                    problems.append(f"{sid}: {key}는 비어 있지 않은 문자열이어야 함")
+    for idx in range(len(scenes) - 1):
+        cur, nxt = scenes[idx], scenes[idx + 1]
+        res = cur.get("resolution_trigger")
+        trg = nxt.get("inciting_event") if nxt.get("inciting_event") is not None else nxt.get("interlocking_trigger")
+        if isinstance(res, str) and res.strip() and isinstance(trg, str) and trg.strip():
+            rq, tq = squash(res), squash(trg)
+            connected = rq == tq or (len(rq) >= 2 and rq in tq) or (len(tq) >= 2 and tq in rq)
+            if not connected:
+                problems.append(f"{cur.get('id')}→{nxt.get('id')}: resolution_trigger {res!r}와 다음 트리거 {trg!r} 단절")
+    return True, problems
 
 
 def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: dict | None = None,
@@ -1282,7 +1420,53 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
         raise ValueError("scene_cards.scenes: 비어 있거나 id 누락·중복.")
     index = {sid: i for i, sid in enumerate(ids)}
     mode = cards.get("mode", "dual")
+    if mode not in VALID_CARD_MODES:
+        raise ValueError(f"알 수 없는 mode {mode!r} (허용: {', '.join(VALID_CARD_MODES)})")
     outline = stage == "outline"
+
+    if mode == "crack_direct":
+        skip_note = "crack_direct 모드 제외"
+        for gid, tag in (
+            ("M1.controlling_idea", "HARD"),
+            ("M1.core_vs_mutable", "HARD"),
+            ("M1.deficiency_web", "HARD"),
+            ("M1.four_corner_coverage", "GENRE"),
+            ("M1.corner_pressure", "HARD"),
+            ("M2.fractal_gisungjeongyeol", "HARD"),
+            ("M2.jeon_reread_and_leverage", "HARD"),
+            ("M2.therefore_but", "HARD"),
+            ("M3.scene_goal_conflict_disaster", "GENRE"),
+            ("M3.sequel_reaction_dilemma_decision", "HARD"),
+            ("M3.smalltalk_goal_license", "GENRE"),
+            ("M4.submerged_facts", "HARD"),
+        ):
+            _gate(gates, gid, "SKIP", None, "crack_direct", tag, skip_note)
+
+        cast_problems = _check_present_cast_types(scenes)
+        if any("present_cast" in s for s in scenes):
+            _hard(gates, "M4.present_cast_types", not cast_problems, len(cast_problems),
+                  "present_cast: list[str]", "; ".join(cast_problems))
+        has_interlock, interlock_problems = _check_interlocking_order(scenes)
+        if has_interlock:
+            _hard(gates, "M2.interlocking_order", not interlock_problems, len(interlock_problems),
+                  "resolution_trigger → next inciting_event", "; ".join(interlock_problems[:6]))
+
+        located = [s for s in scenes if s.get("location_id")]
+        if stage_locations is not None:
+            report["metrics"]["stage_unchecked_scenes"] = [s.get("id") for s in located if s.get("location_id") not in stage_locations]
+            located = [s for s in located if s.get("location_id") in stage_locations]
+        if layout_checked and located:
+            stage_problems = [p for s in located for p in check_stage(s, (layouts or {}).get(s.get("location_id")), th)]
+            _hard(gates, "M3.stage_continuity", not stage_problems, len(stage_problems), "layout.json 소품·거리·시선 일치",
+                  "; ".join(stage_problems[:6]))
+        else:
+            _gate(gates, "M3.stage_continuity", "SKIP", len(located), "--layout-dir/--layout", "HARD",
+                  "crack_direct 무대 레이아웃 불필요")
+
+        report["metrics"].update({"scenes": len(scenes), "mode": mode, "stage": stage, "genre_profile": genre,
+                                  "corners": 0, "attack_vectors": [], "reread_targets": [],
+                                  "located_scenes": len(located)})
+        return finalize(report, strict)
 
     idea = cards.get("controlling_idea")
     idea_ok = (isinstance(idea, dict) and all(str(idea.get(k, "")).strip() for k in ("value_shift", "because", "final_choice"))) \
@@ -1481,6 +1665,10 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
     if cards.get("promises"):
         _hard(gates, "M2.promise_ledger", not promise_problems, promise_problems, "payoff|carry + progress>=1",
               "약속 미보상·무진전: " + ", ".join(promise_problems))
+    if any("present_cast" in s for s in scenes):
+        cast_problems = _check_present_cast_types(scenes)
+        _hard(gates, "M4.present_cast_types", not cast_problems, len(cast_problems),
+              "present_cast: list[str]", "; ".join(cast_problems))
     if mode in ("crack_compile", "dual"):
         packets = [s.get("id") for s in scenes if "scene" in str(s.get("kind", "scene"))
                    and not all(str((s.get("pressure_packet") or {}).get(k, "")).strip() for k in ("if_stall", "if_leave"))]

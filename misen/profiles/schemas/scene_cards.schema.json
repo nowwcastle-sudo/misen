@@ -7,7 +7,8 @@
   "required": ["scenes"],
   "properties": {
     "schema": {"type": "string", "const": "scene_cards/1"},
-    "mode": {"type": "string", "enum": ["dual", "crack_compile", "novel"]},
+    "mode": {"type": "string", "enum": ["dual", "crack_compile", "novel", "crack_direct"]},
+    "narrative_structure": {"type": "string", "enum": ["story_circle_8", "save_the_cat_15", "pixar_22", "heros_journey_12", "three_act", "freytag"]},
     "genre_profile": {"type": "string", "enum": ["thriller", "romance", "literary"]},
     "premise": {"type": "string", "minLength": 1},
     "controlling_idea": {
@@ -172,7 +173,10 @@
               "protagonist_choice_text": {"type": "string"}
             }
           },
-          "beat_kind": {"type": "string"}
+          "beat_kind": {"type": "string"},
+          "present_cast": {"type": "array", "items": {"type": "string"}},
+          "climax": {"type": "boolean"},
+          "interlocking_trigger": {"type": "string"}
         }
       }
     }

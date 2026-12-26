@@ -98,7 +98,8 @@
     },
     "verified_capabilities": {
       "type": "array", "uniqueItems": true,
-      "items": {"enum": ["anima_dual_prompt", "ref_adapter_v2", "snap_ref_stitch_2p", "anima_lllite_depth_lineart",
+      "items": {"enum": ["anima_dual_prompt", "ref_adapter_v2", "snap_ref_stitch_2p", "snap_ref_1p_pass1",
+                         "regional_2p_set_area", "anima_lllite_depth_lineart",
                          "anima_3dpose_outline", "signed_3d_plate_composite", "pixel_decoder_x2_candidate",
                          "pixel_decoder_x2", "anima_nag", "anima_mod_guidance", "spectrum_ksampler",
                          "base_txt2img_only"]}
@@ -166,7 +167,198 @@
     "notes": {"type": "array", "items": {"type": "string"}},
     "pipelines": {
       "type": "object",
-      "description": "Named two-pass render recipes a cut selects with its pipeline field (scene studio). Each recipe: template_ids, detailer_lora, upscale_model, quality_tags, safety_tag, wear_guard, negative_solo, negative_multi, sizes[aspect] = three [w,h] pairs (compose, refine, final), modes.solo|duo|empty = stage1 + stage2."
+      "description": "Named two-pass render recipes a cut selects with its pipeline field (scene studio).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source": {"type": "string"},
+          "template_ids": {"type": "array", "items": {"type": "string"}},
+          "style_ref_mode": {"enum": ["snapref", "none"]},
+          "detailer_lora": {"type": "string"},
+          "lora_stack": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "weight": {"type": "number", "minimum": -2, "maximum": 2},
+                "status": {"enum": ["installed_registry", "candidate_not_installed"]},
+                "templates": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          },
+          "upscale_model": {"type": "string"},
+          "quality_tags": {"type": "string"},
+          "safety_tag": {"type": "string"},
+          "wear_guard": {"type": "string"},
+          "negative_solo": {"type": "string"},
+          "negative_multi": {"type": "string"},
+          "sizes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {"type": "integer", "minimum": 1}
+              }
+            }
+          },
+          "modes": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "solo": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "region_mode": {"enum": ["set_mask", "set_area"]},
+                  "region_strength": {"type": "number", "minimum": 0, "maximum": 10},
+                  "bands": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {"type": "number", "minimum": 0, "maximum": 1}
+                    }
+                  },
+                  "stage1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  },
+                  "stage2": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  }
+                }
+              },
+              "duo": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "region_mode": {"enum": ["set_mask", "set_area"]},
+                  "region_strength": {"type": "number", "minimum": 0, "maximum": 10},
+                  "bands": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {"type": "number", "minimum": 0, "maximum": 1}
+                    }
+                  },
+                  "stage1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  },
+                  "stage2": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  }
+                }
+              },
+              "empty": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "region_mode": {"enum": ["set_mask", "set_area"]},
+                  "region_strength": {"type": "number", "minimum": 0, "maximum": 10},
+                  "bands": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {"type": "number", "minimum": 0, "maximum": 1}
+                    }
+                  },
+                  "stage1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  },
+                  "stage2": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "unet": {"type": "string"},
+                      "seed_offset": {"type": "integer"},
+                      "steps": {"type": "integer", "minimum": 1, "maximum": 150},
+                      "cfg": {"type": "number", "minimum": 0, "maximum": 20},
+                      "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                      "sampler_name": {"type": "string"},
+                      "scheduler": {"type": "string"},
+                      "detailer": {"type": "number", "minimum": 0, "maximum": 2},
+                      "ref_megapixels": {"type": "number", "minimum": 0.05, "maximum": 4}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "measured_environment": {
       "type": "object",

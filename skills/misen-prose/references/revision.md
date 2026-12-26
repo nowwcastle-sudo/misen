@@ -9,7 +9,8 @@ Commands: `python "<skill_dir>/scripts/misen.py" prose <command>`; flags in `--h
 3. Translationese warns with spans and may not grow across passes. Return to a human or action subject; a symmetric paraphrase keeps the same structure.
 4. Rhythm: CV is measured on narration plus dialogue for dialogue-led scenes (narration alone misfired). Three consecutive -했다/-였다/-있었다 endings warn with line numbers; a deliberate list stays.
 5. `--mode subtractive` for grief or shock climaxes: keep dry events and physical action; flags simile density, decorative adjectives and emotion labels.
-6. False parataxis: two short plain sentences sharing no character, prop or space token: insert "because" or "even so". If neither fits, it is a rhythm trick; rewrite.
+6. False parataxis: two short plain sentences sharing no character, prop or space token: insert "because" or "even so". If neither fits, it is a rhythm trick; rewrite. Watch fake-reasoning shapes (empty contrasts, mechanical triples) too.
+7. Economy & portability (`craft-principles.md`): strip empty intensifiers, overlapping modifiers, duplicated micro-actions, and any paragraph portable verbatim into another work; drop causal connectors only when physical order stays unmistakable and CV does not collapse. After cutting, restore one concrete human or sensory detail so prose stays alive.
 
 ## M6: four passes
 
@@ -27,8 +28,17 @@ prose revise-gate --before drafts/S03.v1.md --after drafts/S03.v2.md --pass 1 --
 ```
 
 `--min-cut-ratio` lowers the pass 1 floor only when every remaining sentence holds a ledger token or the turn.
-After pass 4, check the changed scene's fact claims (who knows what, where props are) against the canon vault; if unavailable, record `vault: unavailable, local-only`.
+After pass 4, check the changed scene's fact claims (who knows what, where props are, and which supporting character was present to learn each fact) against the canon vault; if unavailable, record `vault: unavailable, local-only`.
 Humanizing applies to narration only, after a scan, to flagged spans only.
+
+### Plane 2 -> Plane 1 revision veto order
+
+Run advisory and deterministic checks in strict order so style smoothing never overrides structural or canon gates:
+1. **Plane 2 advisory `sepia` review**: diagnose narrative texture, cliché phrasing, and AI-tone tells without modifying frozen bytes.
+2. **Scoped humanize-korean rewrite**: touch only `non_exempt` flagged narration spans; keep exempt long sentences, dialogue voices, and `ledger_tokens` intact.
+3. **Plane 1 deterministic veto**: run `misen prose prose <file> --cards scene_cards.json` and `misen prose revise-gate --before <prev> --after <next> --pass 4`. Plane 1 always vetoes Plane 2 suggestions (including `present_cast_dialogue_leak`, `focal_subject_dispersion`, `paragraph_cadence_uniformity`, CV collapse, and token survival).
+
+Track B non-egress rule: for `track_b_original_unreleased` (or any unreleased work), Plane 2 review and humanizing must stay 100% local; never send unreleased prose to an external API or third-party cloud tool.
 
 Long sentences are exempt: Korean literary prose builds tension with short action sentences and then one connective-ending long sentence. Splitting it collapses CV and adds -했다 endings that trigger the streak warning.
 Exemption treatments: `exempt` (long sentences, speculation, hedging), `exempt_sensory_only` (keep sensory writing, catch the judgment formula on top), `density_warn` (once is style, clusters are AI), `non_exempt` (translationese and slop stay flagged and may not grow). `--strict-style` makes non-exempt markers fail.

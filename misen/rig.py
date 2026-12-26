@@ -314,12 +314,16 @@ def load_templates(rig: Rig | None = None) -> TemplateRegistry:
     ring1 = rig.path("profiles", "templates")
     if ring1 is not None:
         sources += [("ring1", p.name, _read_json_file(p)) for p in sorted(ring1.glob("*.json"))]
+    schema = load_schema("template_profile")
     profiles: dict[str, dict[str, Any]] = {}
     layer_of: dict[str, str] = {}
     by_template_id: dict[str, str] = {}
     for layer, name, profile in sources:
         if not isinstance(profile, dict) or not profile.get("profile_id"):
             raise RigError(f"{layer}:{name}: template profile needs a profile_id")
+        errors = validate_schema(profile, schema)
+        if errors:
+            raise RigError(f"{layer}:{name}: invalid template profile: {'; '.join(errors)}")
         pid = profile["profile_id"]
         if pid in profiles:
             raise RigError(f"{layer}:{name}: profile_id {pid!r} already defined in {layer_of[pid]}")

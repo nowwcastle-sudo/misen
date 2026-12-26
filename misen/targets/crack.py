@@ -183,34 +183,54 @@ def _remove_inline_code(text: str) -> str:
     return re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", text)
 
 
+def _title_charset_re(profile: dict) -> re.Pattern:
+    title_gate = (profile.get("ops_gates") or {}).get("front_door_title") or {}
+    allowed_punct = str(title_gate.get("allowed_punctuation", ":·-()?!,~'"))
+    escaped = "".join("\\" + ch if ch in r"\]-^" else ch for ch in allowed_punct)
+    return re.compile(rf"[가-힣A-Za-z0-9\s{escaped}]+")
+
+
 def front_door_findings(front: dict, template: str, keywordbook: list, profile: dict) -> tuple[list, list, dict]:
     """Title, intro, tag, template-headroom and keyword-note limits of the Crack front door."""
     house = profile["spec_house_limits"]
+    title_gate = (profile.get("ops_gates") or {}).get("front_door_title") or {}
+    male_max = int(title_gate.get("male_sim_max_chars", 15))
+    female_min = int(title_gate.get("female_min_chars", 6))
+    female_max = int(title_gate.get("female_max_chars", 20))
     errors: list[str] = []
     warnings: list[str] = []
     target = str(front.get("target", "")).strip()
     if target not in TARGET_CHOICES:
         errors.append(f"타깃은 '남성향' 또는 '여성향' 택 1이어야 합니다 (현재: {target!r}).")
     title = str(front.get("title", "")).strip()
+    title_u16 = utf16_len(title)
     if not title:
         errors.append("제목(title)이 비어 있습니다.")
-    elif target in {"male", "남성향"} and len(title) > 15:
-        warnings.append(f"남성향 제목 권장 15자 이하 초과 ({len(title)}자).")
-    elif len(title) > 20:
-        warnings.append(f"제목 권장 20자 이하 초과 ({len(title)}자): 목록 짤림 위험.")
+    elif target in {"male", "남성향"}:
+        if title_u16 > male_max:
+            warnings.append(f"남성향 제목 권장 {male_max}자 이하 초과 (UTF-16 {title_u16}자).")
+    elif title_u16 < female_min:
+        warnings.append(f"여성향 제목 권장 {female_min}자 이상 미달 (UTF-16 {title_u16}자).")
+    elif title_u16 > female_max:
+        warnings.append(f"여성향 제목 권장 {female_max}자 이하 초과 (UTF-16 {title_u16}자): 목록 짤림 위험.")
     intro = str(front.get("one_line_intro", "")).strip()
-    if len(intro) > house["one_line_intro_chars"]:
-        errors.append(f"한 줄 소개 초과 ({len(intro)}/{house['one_line_intro_chars']}자).")
+    intro_u16 = utf16_len(intro)
+    if intro_u16 > house["one_line_intro_chars"]:
+        errors.append(f"한 줄 소개 초과 (UTF-16 {intro_u16}/{house['one_line_intro_chars']}자).")
     guide = str(front.get("play_guide", "")).strip()
-    if len(guide) > house["play_guide_chars"]:
-        errors.append(f"플레이 가이드 초과 ({len(guide)}/{house['play_guide_chars']}자).")
+    guide_u16 = utf16_len(guide)
+    if guide_u16 > house["play_guide_chars"]:
+        errors.append(f"플레이 가이드 초과 (UTF-16 {guide_u16}/{house['play_guide_chars']}자).")
 
-    limit = house["custom_template_chars"]
-    used = len(template)
+    limit = int(house["custom_template_chars"])
+    prompt_max = int(profile["prompt_max_utf16"])
+    used = utf16_len(template)
     headroom = limit - used
-    headroom_ratio = headroom / limit
+    headroom_ratio = headroom / limit if limit else 0.0
     if used == 0:
         errors.append("커스텀 템플릿 본문(custom_template)이 비어 있습니다.")
+    elif used > prompt_max:
+        errors.append(f"템플릿 UTF-16 한도 초과 ({used}/{prompt_max}).")
     elif used > limit:
         errors.append(f"템플릿 글자 한도 초과 ({used}/{limit}자).")
     elif headroom_ratio < house["min_headroom_ratio"]:
@@ -242,8 +262,9 @@ def front_door_findings(front: dict, template: str, keywordbook: list, profile: 
             errors.append(f"키워드북 #{index} 항목이 객체가 아닙니다.")
             continue
         body, keys = str(note.get("content", "")), note.get("keywords", [])
-        if len(body) > house["keywordbook_note_chars"]:
-            errors.append(f"키워드북 #{index} 내용 초과 ({len(body)}/{house['keywordbook_note_chars']}자).")
+        body_u16 = utf16_len(body)
+        if body_u16 > house["keywordbook_note_chars"]:
+            errors.append(f"키워드북 #{index} 내용 초과 (UTF-16 {body_u16}/{house['keywordbook_note_chars']}자).")
         if not isinstance(keys, list) or not (1 <= len(keys) <= house["keywordbook_keywords"]):
             errors.append(f"키워드북 #{index} 키워드 개수 오류 (1~{house['keywordbook_keywords']}개).")
 
@@ -252,9 +273,10 @@ def front_door_findings(front: dict, template: str, keywordbook: list, profile: 
         head_lines = [ln.strip() for ln in details.splitlines() if ln.strip()][:5]
         if len("".join(head_lines)) > 450:
             warnings.append("상세 설명 첫 5줄이 깁니다 — 3줄 훅으로 압축하세요.")
-    front_prose = pl.lint_korean_fiction_prose("\n\n".join(filter(None, [details, "시작"])), "front_opening")
+    front_prose = pl.lint_korean_fiction_prose(details, "front_opening")
     warnings.extend(front_prose["warnings"])
-    metrics = {"target": target, "title_len": len(title), "template_chars": used, "template_limit": limit,
+    metrics = {"target": target, "title_len": title_u16, "template_chars": used, "template_utf16": used,
+               "template_limit": limit, "prompt_max_utf16": prompt_max,
                "headroom_chars": headroom, "headroom_pct": round(headroom_ratio * 100, 1),
                "negative_line_ratio": round(len(neg_lines) / len(lines), 3) if lines else 0.0,
                "tag_count": len(tags) if isinstance(tags, list) else 0, "keyword_notes": len(keywordbook)}
@@ -553,13 +575,17 @@ def spec_report(spec: dict, *, strict_prose: bool = False, profile: dict | None 
     intro_cap = house["one_line_intro_chars"]
     if utf16_len(text_field(front, "one_line_intro").strip()) > intro_cap and not any("한 줄 소개" in e for e in errors):
         errors.append(f"front_door.one_line_intro: UTF-16 기준 {intro_cap}자 초과.")
-    if not (2 <= len(title) <= 30 and re.fullmatch(r"[가-힣A-Za-z0-9\s:·\-()]+", title)):
+    if not (2 <= utf16_len(title) <= 30 and _title_charset_re(profile).fullmatch(title)):
         errors.append("front_door.title: 2~30자, 한글·영숫자·허용 문장부호만 사용하세요.")
     if safety not in {"safe", "unsafe"}:
         errors.append("safety_rating: safe 또는 unsafe.")
-    if len(template) > hard_cap:
+    prompt_max = int(profile["prompt_max_utf16"])
+    template_u16 = utf16_len(template)
+    if template_u16 > prompt_max:
+        errors.append(f"custom_template: 플랫폼 UTF-16 한도 {prompt_max:,} 초과 ({template_u16:,}).")
+    if template_u16 > hard_cap:
         errors.append(f"custom_template: {round(house['min_headroom_ratio'] * 100)}% 여유를 남기기 위해 {hard_cap:,}자 이하가 필요합니다.")
-    elif len(template) > warn_cap:
+    elif template_u16 > warn_cap:
         warnings.append(f"custom_template: 권장 {warn_cap:,}자 초과.")
     plain = "\n".join(_remove_inline_code(line) for line in template.splitlines())
     if re.search(r"\[#\s*\d+\s*\|", template):
@@ -1143,8 +1169,15 @@ def compile_check(cards: dict, novel_text: str | None, crack: dict, profile: dic
                     i4.append(f"{where} 이용자 {kind}: '{found.group(0)[:30]}'")
     _hard(gates, "I4_no_user_ghostwriting", not i4, len(i4), 0, "; ".join(i4[:4]))
 
+    def _skip_by_mode(gid: str, threshold, message: str) -> None:
+        gates.append({"id": gid, "status": "SKIP_BY_MODE", "ok": True, "value": None,
+                      "threshold": threshold, "tag": "HARD", "message": message})
+
+    is_direct = cards.get("mode") == "crack_direct"
     size = int(th["novel_leak_min_chars"])
-    if novel_text is None:
+    if is_direct:
+        _skip_by_mode("I5_zero_novel_sequel", 0, "crack_direct 모드: 소설 원고 없음으로 건너뜀")
+    elif novel_text is None:
         _gate(gates, "I5_novel_sequel_leak", "SKIP_NO_MANUSCRIPT", None, 0, "HARD", "원고(--novel) 없음: I5 건너뜀")
     else:
         novel_doc = pl.prepare_text(novel_text)
@@ -1157,23 +1190,26 @@ def compile_check(cards: dict, novel_text: str | None, crack: dict, profile: dic
         else:
             _gate(gates, "I5_novel_sequel_leak", "WARN", None, 0, "HARD", "소설에 <!-- sequel --> / <!-- novel_only --> 표지 없음")
 
-    refs = set()
-    for lever in _as_list(crack.get("npc_levers")):
-        if isinstance(lever, dict):
-            refs.update(map(str, _as_list(lever.get("source"))))
-    for start in starts:
-        for hook in _as_list(start.get("hooks")):
-            if isinstance(hook, dict):
-                refs.update(map(str, _as_list(hook.get("source"))))
-    needed = []
-    for scene in window_scenes:
-        if scene.get("disaster"):
-            needed.append(f"{scene['id']}.disaster")
-        if isinstance(scene.get("sequel"), dict) and _as_list(scene["sequel"].get("dilemma")):
-            needed.append(f"{scene['id']}.dilemma")
-    missing = [n for n in needed if n not in refs]
-    _hard(gates, "I6_disaster_dilemma_levers", not missing, f"{len(needed) - len(missing)}/{len(needed)}", "100%",
-          "NPC 레버/시작 훅에 없음: " + ", ".join(missing))
+    if is_direct:
+        _skip_by_mode("I6_disaster_dilemma_levers", "100%", "crack_direct 모드: 소설 재난·딜레마 레버 검사 건너뜀")
+    else:
+        refs = set()
+        for lever in _as_list(crack.get("npc_levers")):
+            if isinstance(lever, dict):
+                refs.update(map(str, _as_list(lever.get("source"))))
+        for start in starts:
+            for hook in _as_list(start.get("hooks")):
+                if isinstance(hook, dict):
+                    refs.update(map(str, _as_list(hook.get("source"))))
+        needed = []
+        for scene in window_scenes:
+            if scene.get("disaster"):
+                needed.append(f"{scene['id']}.disaster")
+            if isinstance(scene.get("sequel"), dict) and _as_list(scene["sequel"].get("dilemma")):
+                needed.append(f"{scene['id']}.dilemma")
+        missing = [n for n in needed if n not in refs]
+        _hard(gates, "I6_disaster_dilemma_levers", not missing, f"{len(needed) - len(missing)}/{len(needed)}", "100%",
+              "NPC 레버/시작 훅에 없음: " + ", ".join(missing))
 
     tokens = pl.cards_ledger_tokens(cards, exclude_novel_only=True, scene_ids=window)
     corpus = pl.squash("\n".join([prompt, *start_prompts, *openings,
@@ -1183,24 +1219,28 @@ def compile_check(cards: dict, novel_text: str | None, crack: dict, profile: dic
     _hard(gates, "I7_ledger_tokens_in_crack", not absent, f"{len(tokens) - len(absent)}/{len(tokens)}", "100%",
           "크랙 프롬프트/키워드북에 없는 원장 토큰: " + ", ".join(absent))
 
-    i8 = []
-    for scene in window_scenes:
-        fork = scene.get("decision_fork") if isinstance(scene.get("decision_fork"), dict) else {}
-        choice = fork.get("protagonist_choice_text")
-        if not choice:
-            continue
-        choice_shingles = _shingles(choice, size)
-        for n, opening in enumerate(openings, 1):
-            if pl.shingle_norm(choice) in pl.shingle_norm(opening) or (choice_shingles & _shingles(opening, size)):
-                i8.append(f"{scene['id']} → starting_sets[{n}]")
-    _hard(gates, "I8_decision_fork_unscripted", not i8, len(i8), 0, "주인공 선택문이 시작 오프닝에 노출: " + ", ".join(i8))
+    if is_direct:
+        _skip_by_mode("I8_decision_fork_unscripted", 0, "crack_direct 모드: 소설 결정 분기 노출 검사 건너뜀")
+    else:
+        i8 = []
+        for scene in window_scenes:
+            fork = scene.get("decision_fork") if isinstance(scene.get("decision_fork"), dict) else {}
+            choice = fork.get("protagonist_choice_text")
+            if not choice:
+                continue
+            choice_shingles = _shingles(choice, size)
+            for n, opening in enumerate(openings, 1):
+                if pl.shingle_norm(choice) in pl.shingle_norm(opening) or (choice_shingles & _shingles(opening, size)):
+                    i8.append(f"{scene['id']} → starting_sets[{n}]")
+        _hard(gates, "I8_decision_fork_unscripted", not i8, len(i8), 0, "주인공 선택문이 시작 오프닝에 노출: " + ", ".join(i8))
 
     thin_forks = [s["id"] for s in window_scenes if isinstance(s.get("decision_fork"), dict)
                   and len(_as_list(s["decision_fork"].get("options"))) < th["fork_options_min"]]
     _warn(gates, "F1_fork_options", not thin_forks, thin_forks, f">={th['fork_options_min']} (개입·관망·이탈)",
           "Decision Fork 선택지 부족", tag="CAL")
     report["metrics"].update({"compiled_scene_ids": sorted(window), "starting_sets": len(starts), "keywordbook": len(books),
-                              "ledger_tokens_checked": len(tokens), "profile_id": profile.get("profile_id")})
+                              "ledger_tokens_checked": len(tokens), "profile_id": profile.get("profile_id"),
+                              "mode": cards.get("mode", "dual")})
     return pl.finalize(report, strict)
 
 
@@ -1271,8 +1311,11 @@ def build_work_spec(cards: dict, crack: dict, *, compat_v5: bool = False) -> dic
     spec["media_matrix"] = matrix
     spec["showcase"] = crack.get("showcase", {"enabled": False})
     window = _as_list(crack.get("compiled_scene_ids")) or [s.get("id") for s in pl.cards_scenes(cards)]
-    spec["provenance"] = {"generator": GENERATOR, "scene_cards_sha256": canonical_sha256(cards),
-                          "crack_package_sha256": canonical_sha256(crack), "compiled_scene_ids": sorted(map(str, window))}
+    provenance = {"generator": GENERATOR, "scene_cards_sha256": canonical_sha256(cards),
+                  "crack_package_sha256": canonical_sha256(crack), "compiled_scene_ids": sorted(map(str, window))}
+    if cards.get("mode") == "crack_direct":
+        provenance["mode"] = "crack_direct"
+    spec["provenance"] = provenance
     return spec
 
 
@@ -1553,11 +1596,12 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             return {"ok": False, "errors": [f"{entry['beat_id']}: 승인 객체 해시 불일치"]}
         verified.append({**entry, "data": data})
+    is_direct = cards.get("mode") == "crack_direct"
     prose = {e["beat_id"]: e for e in verified if e["kind"] == "prose"}
     visual = {e["beat_id"]: e for e in verified if e["kind"] == "visual"}
     ordered_ids = [sid for sid in novel.ordered_scene_ids(cards) if sid in prose]
     manuscript = None
-    if prose:
+    if prose and not is_direct:
         manuscript = "\n".join(f"<!-- scene: {sid} -->\n{prose[sid]['data'].decode('utf-8-sig')}" for sid in ordered_ids)
     stage_dir = project / "stage"
     layout_checked = stage_dir.is_dir()
@@ -1594,13 +1638,17 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     write_compiled(out / "compiled", resolved, items, out)
     reports = {"export": _write_report(out, "export.json", report),
                "compile_check": _write_report(out, "compile_check.json", compile_report)}
-    return {"ok": True, "warnings": warnings, "work_spec": "work_spec.json",
-            "work_spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
-            "compiled_dir": "compiled", "reports": reports,
-            "media": [{"asset_id": aid, "file": f"media/{aid}{ext}", "sha256": visual[aid]["sha256"]} for aid, ext in media],
-            "missing_media": missing_media,
-            "scenes": [{"id": sid, "sha256": prose[sid]["sha256"]} for sid in ordered_ids],
-            "manuscript_checked": manuscript is not None}
+    result = {"ok": True, "warnings": warnings, "work_spec": "work_spec.json",
+              "work_spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+              "compiled_dir": "compiled", "reports": reports,
+              "media": [{"asset_id": aid, "file": f"media/{aid}{ext}", "sha256": visual[aid]["sha256"]} for aid, ext in media],
+              "missing_media": missing_media,
+              "scenes": [{"id": sid, "sha256": prose[sid]["sha256"]} for sid in ordered_ids],
+              "manuscript_checked": manuscript is not None}
+    if is_direct:
+        result["mode"] = "crack_direct"
+        result["skipped_gates"] = [g["id"] for g in compile_report["gates"] if g["status"] == "SKIP_BY_MODE"]
+    return result
 
 
 # ---------------------------------------------------------------- CLI
@@ -1746,6 +1794,60 @@ def _cmd_notion_plan(args) -> int:
     return _emit(report, args.out, 0)
 
 
+def _cmd_compile_direct(args) -> int:
+    from misen.targets import crack_direct
+
+    try:
+        work_dir = Path(args.work_dir)
+        crack_path = Path(args.crack) if args.crack else work_dir / "crack_package.json"
+        if args.crack and not crack_path.is_file():
+            raise ValueError(f"crack_package 파일 없음: {crack_path}")
+        pkg = pl.load_json(crack_path) if crack_path.is_file() else {}
+        report, spec = crack_direct.compile_direct(
+            work_dir,
+            pkg,
+            profile=load_platform_profile(args.profile),
+            thresholds=pl.load_thresholds_arg(args.thresholds_json),
+            strict=args.strict,
+        )
+    except pl.INPUT_ERRORS as exc:
+        return pl.input_error(exc)
+    if spec is not None and args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        report.setdefault("metrics", {})["written"] = str(target)
+    return _emit(report, args.report, 0 if report["ok"] else 1)
+
+
+def _cmd_hook_audit(args) -> int:
+    from misen.targets import crack_direct
+
+    try:
+        if not args.titles_file and not args.spec:
+            raise ValueError("--titles-file 또는 --spec 중 하나가 필요합니다.")
+        titles, inferred_target = crack_direct.load_titles_input(args.titles_file, args.spec)
+        target = args.target or inferred_target
+        extra_bans: list[str] = []
+        for entry in args.ban_list or []:
+            candidate = Path(entry)
+            if candidate.is_file():
+                extra_bans.extend(ln.strip() for ln in candidate.read_text(encoding="utf-8-sig").splitlines() if ln.strip())
+            else:
+                extra_bans.extend(part.strip() for part in entry.split(",") if part.strip())
+        report = crack_direct.audit_title_tournament(
+            titles,
+            target,
+            load_platform_profile(args.profile),
+            extra_bans,
+            min_candidates=args.min_candidates,
+        )
+    except pl.INPUT_ERRORS as exc:
+        return pl.input_error(exc)
+    ok = report["ok"] and not (args.strict and report["warnings"])
+    return _emit(report, args.out, 0 if ok else 1)
+
+
 def _cmd_explain(args) -> int:
     try:
         platform = platform_summary(load_platform_profile(args.profile))
@@ -1830,6 +1932,26 @@ def register(cli) -> None:
     p = command("notion-archive-plan", _cmd_notion_plan, "검수 보드 정리 계획(보호 목록이 없으면 거부)")
     p.add_argument("--pages", required=True, help="[{id, title, parent_id?}] JSON")
     p.add_argument("--manifest", help="추가 보호 목록을 읽을 project_manifest.json")
+
+    p = group.add_parser("compile-direct", help="crack_direct 3파일 폴더 + crack_package → work_spec.json",
+                         description="crack_direct 3파일 폴더 + crack_package → work_spec.json")
+    p.add_argument("--work-dir", required=True, help="RULES.md/CHARACTERS.md/SETTING_DICT.md 폴더")
+    p.add_argument("--crack", help="crack_package.json (기본: <work-dir>/crack_package.json)")
+    p.add_argument("--out", help="쓸 work_spec.json 경로")
+    p.add_argument("--report", help="JSON 보고서 파일 경로")
+    p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
+    p.add_argument("--thresholds-json", help="작품 craft_thresholds.json")
+    p.add_argument("--strict", action="store_true")
+    p.set_defaults(func=_cmd_compile_direct)
+
+    p = command("hook-audit", _cmd_hook_audit, "제목 토너먼트 후보군 길이·문장부호·추상 어근·훅 점검")
+    p.add_argument("--titles-file", help="후보 제목 텍스트(한 줄 하나) 또는 JSON 파일")
+    p.add_argument("--spec", help="work_spec.json 또는 crack_package.json")
+    p.add_argument("--target", help="남성향|여성향 (생략 시 스펙에서 추론)")
+    p.add_argument("--ban-list", action="append", help="추가 금지어(파일 경로 또는 쉼표 구분, 반복 가능)")
+    p.add_argument("--min-candidates", type=int, help="최소 후보 제목 수 덮어쓰기")
+    p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
+    p.add_argument("--strict", action="store_true")
 
     p = command("explain-thresholds", _cmd_explain, "적용 임계값과 플랫폼 한도를 함께 출력", out=False)
     pl.add_explain_args(p)

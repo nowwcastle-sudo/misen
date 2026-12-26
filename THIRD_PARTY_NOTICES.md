@@ -38,6 +38,16 @@ A weights licence can restrict commercial use of the weights while the model car
 
 No font is bundled. Fonts are found on your system or through your rig. Typesetting a release with a font whose licence is personal-use or non-commercial is flagged or blocked by the rights policy, depending on the track. Open-licence fonts (for example SIL OFL) are the safe choice.
 
+## Diagnostic design inspirations (cleanroom MIT references)
+
+misen's prose diagnostics and card-structure checks are written independently in pure Python stdlib. The following MIT-licensed repositories informed high-level diagnostic design ideas only; no copyleft or unlicensed code or rule sets are bundled:
+
+- `Nanako0129/sepia` (MIT)
+- `epoko77-ai/im-not-ai` (MIT)
+- `zenstory-ai/oh-story` (MIT)
+- `danjdewhurst/story-skills` (MIT)
+- `PenglongHuang/chinese-novelist-skill` (MIT)
+
 ## Content you generate
 
 You are responsible for the rights in text and images you produce and for each model's output terms. See [TERMS.md](TERMS.md).
