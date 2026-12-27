@@ -231,10 +231,14 @@ def parse_sessions_output(text: str) -> list[dict]:
     if not text:
         return []
     if text[0] in "[{":
-        data = json.loads(text)
-        rows = data.get("sessions", []) if isinstance(data, dict) else data
-        return [{"name": str(r.get("name", r)) if isinstance(r, dict) else str(r),
-                 "orphan": bool(isinstance(r, dict) and r.get("orphan"))} for r in rows]
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if data is not None:
+            rows = data.get("sessions", []) if isinstance(data, dict) else data
+            return [{"name": str(r.get("name", r)) if isinstance(r, dict) else str(r),
+                     "orphan": bool(isinstance(r, dict) and r.get("orphan"))} for r in rows]
     sessions = []
     for line in text.splitlines():
         clean = line.strip().strip("│┃|").strip()

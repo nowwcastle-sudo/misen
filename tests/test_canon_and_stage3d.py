@@ -826,6 +826,7 @@ class ColabBurstTests(MisenTestCase):
         code, res = self.run_cli_json("scene", "colab", "--task", "anima_lora_train", "--script", "job.py",
                                       "--auth", "oauth2")
         self.assertEqual((code, res["dry_run"], res["argv"][:3]), (0, True, ["colab", "--auth=oauth2", "run"]))
+        self.assertEqual(colab.parse_sessions_output("[colab] No active sessions found on server."), [])
         code, res = self.run_cli_json("scene", "colab", "--task", "comfy_batch_farm", "--script", "job.py", "--live")
         self.assertEqual((code, res["error_type"]), (2, "BillingGateError"))
         code, res = self.run_cli_json("scene", "colab", "--task", "comfy_batch_farm", "--script", "job.py",
