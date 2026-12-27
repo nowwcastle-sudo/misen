@@ -299,7 +299,7 @@ def _cmd_colab(args) -> int:
     code = 0
     try:
         if args.verify_sessions:
-            result = verify_zero_orphan_sessions(config_path=args.config)
+            result = verify_zero_orphan_sessions(config_path=args.config, auth=args.auth)
         elif not args.task or not args.script:
             result, code = {"ok": False, "error_type": "ValueError", "errors": ["--task and --script are required"]}, 2
         else:
@@ -309,7 +309,7 @@ def _cmd_colab(args) -> int:
                                           canary_receipt=args.canary_receipt, billing_approved=args.billing_approved,
                                           max_compute_units=args.max_compute_units,
                                           max_wall_minutes=args.max_wall_minutes, live=args.live,
-                                          session_name=args.session_name, config_path=args.config)
+                                          session_name=args.session_name, config_path=args.config, auth=args.auth)
             if args.live:
                 result = {"spec": result, "run": execute_colab_run(result)}
                 result["ok"] = result["run"]["ok"]
@@ -351,6 +351,7 @@ def register(cli) -> None:
     mode.add_argument("--live", action="store_true", help="execute after every gate passes")
     parser.add_argument("--session-name")
     parser.add_argument("--config", help="isolated colab --config state file")
+    parser.add_argument("--auth", choices=("adc", "oauth2"), default="adc", help="colab CLI auth provider")
     parser.add_argument("--verify-sessions", action="store_true", help="only run colab sessions and check zero orphans")
     parser.add_argument("--report", type=Path, help="also write the JSON report to this file")
     parser.set_defaults(func=_cmd_colab)

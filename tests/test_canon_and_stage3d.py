@@ -823,6 +823,9 @@ class ColabBurstTests(MisenTestCase):
     def test_cli_dry_run_live_gate_execute_and_orphan_check(self):
         code, res = self.run_cli_json("scene", "colab", "--task", "comfy_batch_farm", "--script", "job.py")
         self.assertEqual((code, res["dry_run"]), (0, True))
+        code, res = self.run_cli_json("scene", "colab", "--task", "anima_lora_train", "--script", "job.py",
+                                      "--auth", "oauth2")
+        self.assertEqual((code, res["dry_run"], res["argv"][:3]), (0, True, ["colab", "--auth=oauth2", "run"]))
         code, res = self.run_cli_json("scene", "colab", "--task", "comfy_batch_farm", "--script", "job.py", "--live")
         self.assertEqual((code, res["error_type"]), (2, "BillingGateError"))
         code, res = self.run_cli_json("scene", "colab", "--task", "comfy_batch_farm", "--script", "job.py",
