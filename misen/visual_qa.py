@@ -500,6 +500,32 @@ def inspect_batch(directory: Path, plan: dict, *, geometry_only: bool = False, r
               "pixel_qa": not geometry_only, "errors": errors, "warnings": warnings,
               "body_sheets": body, "detail_sheets": detail, "hand_detail_sheets": hand_sheets,
               "queue": failed, "results": records}
+    if not geometry_only and len(available) >= 2:
+        import numpy as np
+
+        feats = [_extract_style_features(path) for _, path in available]
+        edge_densities = [float(f["edge_density"]) for f in feats]
+        edge_min = min(edge_densities)
+        edge_max = max(edge_densities)
+        edge_spread_ratio = edge_max / max(edge_min, 1e-4)
+        centroid = np.mean([f["lab_hist"] for f in feats], axis=0)
+        cnorm = float(np.linalg.norm(centroid))
+        if cnorm > 0:
+            centroid = centroid / cnorm
+        min_centroid_cosine = min(float(np.dot(f["lab_hist"], centroid)) for f in feats)
+        report["batch_style_drift"] = {
+            "checked": len(feats),
+            "edge_density_min": round(edge_min, 3),
+            "edge_density_max": round(edge_max, 3),
+            "edge_spread_ratio": round(edge_spread_ratio, 3),
+            "min_centroid_cosine": round(min_centroid_cosine, 4),
+        }
+        if edge_spread_ratio > 2.40:
+            warnings.append(
+                f"배치 내 화풍(윤곽선 밀도) 편차 큼 (edge_spread_ratio={edge_spread_ratio:.2f} > 2.40): "
+                "동일 화풍 헤더·SnapRef/LoRA 고정 여부를 점검하세요."
+            )
+            report["ok"] = not errors and not (strict and warnings)
     if ref_features is not None:
         rows = [r["metrics"]["style_consistency"] for r in records.values() if "style_consistency" in r.get("metrics", {})]
         if rows:

@@ -64,6 +64,7 @@ Template `pipelines` recipes in `template_profile.schema.json` support:
 - **`style_ref_mode="none"`**: omits SnapRef and does not require `style["refs"]`. Builds the model chain from either `unet_merged` or an unmerged `base_checkpoint` UNET plus `lora_stack`/`style_loras` (e.g. 5-LoRA stacks), and respects `stage2.unet` and `stage2.seed_offset`.
 - **`region_mode="set_area"` (2-Pass duo)**: replaces band masks with scaled `ConditioningSetArea` left/right positive conditioning (default `region_strength: 0.82`) for both Stage 1 (`compose`) and Stage 2 (`refine`). Guard 4 still blocks PixelDecoder x2 paired with multi-area conditioning.
 - **Safe ComfyUI launch flags**: `scene preflight` checks `/system_stats` `system.argv` and loopback hosts bypass proxies. `FORBIDDEN_COMFY_FLAGS` bans `fp16_accumulation` (`checks["safe_flags"]` fails when present); prefer safe flags (`--disable-dynamic-vram --use-ck-attention`).
+- **8 GB VRAM style-lock discipline**: On 8 GB GPUs prefer `weight_dtype="fp8_e4m3fn"` and the fp8 SnapRef adapter (`snapref_v2s_pre1_fp8.safetensors`) instead of dropping SnapRef entirely. Keep `STYLE_HEADER` byte-identical across solo and duo regional prompts, keep the `[tags]\n[English spatial prose]` 2-part format on every cut, and keep T5 inline weights `<= 1.35` (at most 3 tags `> 1.20`) so `@artist` style triggers are not drowned out.
 
 ### Template profiles
 

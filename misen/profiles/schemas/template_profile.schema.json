@@ -175,6 +175,8 @@
           "source": {"type": "string"},
           "template_ids": {"type": "array", "items": {"type": "string"}},
           "style_ref_mode": {"enum": ["snapref", "none"]},
+          "weight_dtype": {"type": "string"},
+          "snapref_adapter_fp8": {"type": "string"},
           "detailer_lora": {"type": "string"},
           "lora_stack": {
             "type": "array",

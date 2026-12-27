@@ -605,6 +605,62 @@ class GateOneAPixelTests(SyntheticImages, MisenTestCase):
         self.assertEqual(report["lightbox_html"], str(box))
         self.assertIn("cut_a", box.read_text(encoding="utf-8"))
 
+    def test_lint_prompt_warns_and_errors_on_weight_saturation(self):
+        from misen import prompt_canon
+
+        base_kw = dict(safety="safe_clothed", costume="navy jacket, skirt", bg="modern office room, cool daylight",
+                       pose="waist-up portrait")
+        ok_res = prompt_canon.lint_prompt(
+            character="1girl, adult 26yo korean woman, (black hair:1.25), (gray eyes:1.25), sharp white catchlights",
+            **base_kw,
+        )
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertFalse(any("가중치" in w for w in ok_res["warnings"]), ok_res["warnings"])
+
+        high_res = prompt_canon.lint_prompt(
+            character="1girl, adult 26yo korean woman, (black hair:1.45), sharp white catchlights",
+            **base_kw,
+        )
+        self.assertTrue(high_res["ok"], high_res)
+        self.assertTrue(any("1.35" in w for w in high_res["warnings"]), high_res["warnings"])
+
+        stack_res = prompt_canon.lint_prompt(
+            character="1girl, adult 26yo korean woman, (a:1.25), (b:1.25), (c:1.25), (d:1.25), sharp white catchlights",
+            **base_kw,
+        )
+        self.assertTrue(stack_res["ok"], stack_res)
+        self.assertTrue(any("중첩" in w for w in stack_res["warnings"]), stack_res["warnings"])
+
+        err_res = prompt_canon.lint_prompt(
+            character="1girl, adult 26yo korean woman, (black hair:2.10), sharp white catchlights",
+            **base_kw,
+        )
+        self.assertFalse(err_res["ok"], err_res)
+        self.assertTrue(any("2.0" in e for e in err_res["errors"]), err_res["errors"])
+
+    def test_inspect_batch_reports_batch_style_drift(self):
+        import numpy as np
+
+        root = self.tmp / "drift_batch"
+        root.mkdir()
+        flat = np.full((128, 192, 3), 120, dtype=np.uint8)
+        yy, xx = np.indices((128, 192))
+        busy = np.where(((xx // 4 + yy // 4) % 2) == 0, 235, 20).astype(np.uint8)
+        busy_rgb = np.stack([busy, busy, busy], axis=-1)
+        self._save(flat, "drift_batch/cut_flat.png")
+        self._save(busy_rgb, "drift_batch/cut_busy.png")
+        plan = {"spec_hash": "e" * 64, "assets": [
+            {"asset_id": "cut_flat", "kind": "card"},
+            {"asset_id": "cut_busy", "kind": "card"},
+        ]}
+        report = visual_qa.inspect_batch(root, plan)
+        self.assertIn("batch_style_drift", report)
+        drift = report["batch_style_drift"]
+        self.assertEqual(drift["checked"], 2)
+        self.assertGreater(drift["edge_spread_ratio"], 2.40)
+        self.assertIn("min_centroid_cosine", drift)
+        self.assertTrue(any("edge_spread_ratio" in w for w in report["warnings"]), report["warnings"])
+
 
 @requires_visual
 class Plane1Tests(SyntheticImages, MisenTestCase):

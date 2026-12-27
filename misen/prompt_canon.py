@@ -817,6 +817,39 @@ def _hits(patterns, text: str) -> list[str]:
     return sorted({m.group(0) for p in patterns for m in re.finditer(rf"(?<![\w-]){p}", text, re.I)})
 
 
+WEIGHT_HIGH_STACK_THRESHOLD = 1.20
+WEIGHT_HIGH_STACK_LIMIT = 4
+_INLINE_WEIGHT_RE = re.compile(r":\s*([+-]?\d+(?:\.\d+)?)\s*\)")
+
+
+def _check_weight_saturation(joined: str, errors: list[str], warnings: list[str]) -> None:
+    weights: list[float] = []
+    for raw in _INLINE_WEIGHT_RE.findall(joined):
+        try:
+            w = float(raw)
+        except ValueError:
+            continue
+        if not math.isfinite(w):
+            errors.append(f"프롬프트 가중치 허용 범위(0 < w <= {WEIGHT_HARD_MAX}) 이탈: [{raw}]")
+            continue
+        weights.append(w)
+    bad = [w for w in weights if w <= 0.0 or w > WEIGHT_HARD_MAX]
+    if bad:
+        errors.append(f"프롬프트 가중치 허용 범위(0 < w <= {WEIGHT_HARD_MAX}) 이탈: {bad}")
+    high = [w for w in weights if WEIGHT_MAX_WARN < w <= WEIGHT_HARD_MAX]
+    if high:
+        warnings.append(
+            f"Anima T5 권장 가중치 상한({WEIGHT_MAX_WARN}) 초과: {high} — "
+            "화풍 트리거(@artist) 비중이 밀려 화풍이 흔들릴 수 있습니다."
+        )
+    stacked = [w for w in weights if w > WEIGHT_HIGH_STACK_THRESHOLD]
+    if len(stacked) >= WEIGHT_HIGH_STACK_LIMIT:
+        warnings.append(
+            f"고강도 가중치(>{WEIGHT_HIGH_STACK_THRESHOLD})가 {len(stacked)}개 중첩되었습니다"
+            f"(권장 {WEIGHT_HIGH_STACK_LIMIT - 1}개 이하): T5 포화로 화풍 일관성이 저하될 수 있습니다."
+        )
+
+
 def _check_identity_contract(joined_lower: str, identity_lock: dict | None, char_id: str,
                              errors: list[str], outfit: str = "") -> list[str]:
     if not identity_lock or not char_id:
@@ -944,6 +977,7 @@ def lint_prompt(*, safety: str, character: str, costume: str, bg: str, pose: str
     if re.search(r"\b(?:pool|poolside|swimming\s+pool)\b", lower_joined) and OPEN_OCEAN_POOL_RE.search(lower_joined):
         errors.append("배경 장소 모순: 수영장(pool) 컷에 open ocean/sea 태그가 섞였습니다(테라스·수영장 데크로 고정).")
     _check_identity_contract(lower_joined, identity_lock, char_id, errors, outfit=outfit)
+    _check_weight_saturation(joined, errors, warnings)
     if check_expression_anatomy:
         tokens = [t.strip().lower() for t in re.split(r"[,;\n]+", joined) if t.strip()]
         bare = [t for t in tokens if t in BARE_EXPRESSIONS]

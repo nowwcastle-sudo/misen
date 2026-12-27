@@ -48,6 +48,8 @@ Until step 5, Gate 1A reports `pending` and gate_b stays closed. `--fixed-gate` 
 
 ### Relative QA
 
+`inspect_batch` automatically computes `batch_style_drift` (`edge_spread_ratio`, `min_centroid_cosine`) across 2+ images and warns when `edge_spread_ratio > 2.40`; always pass `--style-ref <anchor>` on batch QA runs to check per-cut Lab color and edge-density drift against the locked anchor.
+
 Fixed sharpness cutoffs punish soft templates and pass flat noise, so cuts are judged against a Stage-0 distribution of the same template, decoder and pixel count.
 1. Calibrate: 6 cuts give mean and sigma of Tenengrad (gradient-energy sharpness), dark ratio (under 5/255), Lab chroma and flat-region noise, with sigma floors (5% of Tenengrad mean, 2 points dark, 1.0 chroma, 0.05 flat noise). A baseline at one size does not apply to another; re-calibrate or compare at the same size.
 2. Verdicts: Tenengrad z below -2.5 is blur; dark z above +2.5 is unintended crush; flat noise above the ceiling (mean + 3 sigma) is grain, ringing or oversharpening; chroma |z| over 3 warns. Noir templates whose baseline holds deep shadow pass intended darkness.

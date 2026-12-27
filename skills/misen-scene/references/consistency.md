@@ -21,6 +21,7 @@ Reference adapter, SnapRef and LoRA are defined in `commands.md`, Node and model
 | in between | start with the adapter and measure 6 cuts | switch to training if the same-part drift is a blocker on two or more cuts |
 
 - Record the choice as `identity_method` in the character ledger. Base-only profiles without adapter wiring cannot carry reference consistency (guard 7 in `references/graph-guards.md`): move to an Anima profile or train.
+- Do not mass-produce (`> 6` cuts) with `style_ref_mode="none"` when neither a reference adapter/SnapRef nor a trained character/style LoRA is active; text-only multi-LoRA stacks drift across lighting and locations.
 - Reference strength: 1P default `ref_guidance` 1.0; above 1.0 forces `ref_end <= 0.60` (guard 2).
 - Training: rank 32 starts at lr 2e-5, train on the base model, creative non-identifying data only. Extra LoRA sum on an already-merged style starts at or under 0.75. Template trigger tokens are inserted verbatim.
 
