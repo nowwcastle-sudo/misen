@@ -8,6 +8,7 @@ import contextlib
 import importlib
 import inspect
 import json
+import os
 import re
 import struct
 import subprocess
@@ -301,7 +302,7 @@ class WorkerPackagingTests(MisenTestCase):
 
 
 class ManifestSignerTests(StageSpecFixture, MisenTestCase):
-    def _fake_engine(self, behaviour: dict):
+    def _fake_engine(self, behaviour: dict, *, real_pid: bool = True):
         def run(command, timeout_s):
             job = json.loads(Path(command[-1]).read_text(encoding="utf-8"))
             behaviour["worker_bytes"] = Path(command[6]).read_bytes()
@@ -318,9 +319,13 @@ class ManifestSignerTests(StageSpecFixture, MisenTestCase):
                       "cameras": {c["camera_id"]: {"id_unmatched_pixels": behaviour["unmatched"]}
                                   for c in job["cameras"]}}
             (out / "worker_report.json").write_text(json.dumps(report), encoding="utf-8")
-            finished = subprocess.Popen([sys.executable, "-c", "pass"])
-            finished.wait()
-            return {"returncode": 0, "pid": finished.pid, "timed_out": False}
+            if real_pid:
+                finished = subprocess.Popen([sys.executable, "-c", "pass"])
+                finished.wait()
+                pid = finished.pid
+            else:
+                pid = 999_999_999
+            return {"returncode": 0, "pid": pid, "timed_out": False}
         return run
 
     def test_post_render_manifest_binding_and_tamper_detection(self):
@@ -354,8 +359,9 @@ class ManifestSignerTests(StageSpecFixture, MisenTestCase):
                                         runner=lambda command, timeout_s: {"returncode": 1, "pid": None})
         self.assertFalse(crashed["ok"])
         behaviour["unmatched"] = 5
-        stray = stage.run_stage_build(spec_path, self.tmp / "out3", engine_exe="fake-engine",
-                                      runner=self._fake_engine(behaviour))
+        with mock.patch.object(stage, "_pid_alive", return_value=False):
+            stray = stage.run_stage_build(spec_path, self.tmp / "out3", engine_exe="fake-engine",
+                                          runner=self._fake_engine(behaviour, real_pid=False))
         self.assertIn("object-id pixels", stray["errors"][0])
         behaviour.update(unmatched=0, echo_run_id=False)
         stale = stage.run_stage_build(spec_path, self.tmp / "out4", engine_exe="fake-engine",
@@ -486,8 +492,105 @@ class CanonVaultLocalTests(MisenTestCase):
                                       "문장 길이는?")
         self.assertEqual(code, 0)
         self.assertEqual(res["matches"][0]["file"], "canon_packs/P6_style.md")
+        code, res = self.run_cli_json("canon", "verify-span", "--work-dir", work, "--packs", "P6_style", "--span",
+                                      "문장은 짧게 끊는다.")
+        self.assertEqual((code, res["verdict"]), (0, "exact_match"))
         code, res = self.run_cli_json("canon", "sync", "--work-dir", str(self.tmp / "none"))
         self.assertEqual(code, 2)
+
+
+class CanonVaultSecurityTests(MisenTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.work = self.tmp / "work"
+        self.vault = nlm.CanonVault(self.work, NoNetworkTransport())
+        self.vault.provision("safe-work")
+        (self.tmp / "outside.md").write_text("# secret\n외부 비밀 데이터\n", encoding="utf-8")
+
+    def test_provision_rejects_invalid_slug(self) -> None:
+        for bad_slug in ("", " ", "../escape", "a/b", "slug with space", "한글"):
+            with self.subTest(slug=bad_slug), self.assertRaises(ValueError):
+                nlm.CanonVault(self.tmp / "bad", NoNetworkTransport()).provision(bad_slug)
+
+    def test_pack_files_rejects_traversal_and_anchors(self) -> None:
+        manifest = self.vault.load()
+        for bad_pattern in (
+            "../*.md",
+            "canon_packs/../../outside.md",
+            "/etc/*.md",
+            "\\Windows\\*.md",
+            "C:*.md",
+            "C" + ":\\outside\\*.md",
+            "\\\\server\\share\\*.md",
+            "canon_packs/*.md\x00",
+            "   ",
+        ):
+            with self.subTest(pattern=bad_pattern):
+                bad_manifest = {**manifest, "pack_sources": {"P1_world": [bad_pattern]}}
+                with self.assertRaises(ValueError):
+                    self.vault._pack_files(bad_manifest, "P1_world")
+
+    def test_pack_files_rejects_escaping_symlink(self) -> None:
+        manifest = self.vault.load()
+        custom_dir = self.work / "canon_packs"
+        link_file = custom_dir / "escape.md"
+        try:
+            os.symlink(self.tmp / "outside.md", link_file)
+            symlink_created = True
+        except (OSError, NotImplementedError):
+            symlink_created = False
+
+        if symlink_created:
+            bad_manifest = {**manifest, "pack_sources": {"P1_world": ["canon_packs/*.md"]}}
+            with self.assertRaisesRegex(ValueError, "symlink|escapes"):
+                self.vault._pack_files(bad_manifest, "P1_world")
+
+        orig_is_symlink = Path.is_symlink
+        orig_resolve = Path.resolve
+
+        def fake_is_symlink(path_obj: Path) -> bool:
+            if path_obj.name == "P1_world.md":
+                return True
+            return orig_is_symlink(path_obj)
+
+        def fake_resolve(path_obj: Path, strict: bool = False) -> Path:
+            if path_obj.name == "P1_world.md":
+                return (self.tmp / "outside.md").resolve()
+            return orig_resolve(path_obj, strict=strict)
+
+        with mock.patch.object(Path, "is_symlink", fake_is_symlink), mock.patch.object(Path, "resolve", fake_resolve):
+            with self.assertRaisesRegex(ValueError, "symlink escapes"):
+                self.vault._pack_files(manifest, "P1_world")
+
+    def test_canon_vault_works_under_directory_junction_or_symlink(self) -> None:
+        real_root = self.tmp / "real_storage"
+        real_root.mkdir()
+        link_root = self.tmp / "link_storage"
+        created = False
+        if os.name == "nt":
+            proc = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link_root), str(real_root)],
+                capture_output=True, text=True,
+            )
+            created = proc.returncode == 0
+        if not created:
+            try:
+                os.symlink(real_root, link_root, target_is_directory=True)
+                created = True
+            except (OSError, NotImplementedError):
+                created = False
+        if created:
+            self.addCleanup(lambda: os.rmdir(link_root) if os.name == "nt" and link_root.exists() else link_root.unlink(missing_ok=True))
+        work_dir = (link_root if created else real_root) / "work"
+        vault = nlm.CanonVault(work_dir, NoNetworkTransport())
+        prov = vault.provision("junction-work")
+        self.assertEqual((prov["ok"], prov["backend"]), (True, "local-markdown"))
+        (work_dir / "canon_packs" / "P1_world.md").write_text("# 세계\n정션 경로에서도 정상 동작한다.\n", encoding="utf-8")
+        synced = vault.sync(git_sha="abc1234")
+        self.assertTrue(synced["ok"])
+        queried = vault.query("정션 경로에서도", packs=["P1_world"])
+        self.assertEqual(queried["matches"][0]["text"], "정션 경로에서도 정상 동작한다.")
+        self.assertEqual(vault.verify_span("정션 경로에서도 정상 동작한다.", ["P1_world"])["verdict"], "exact_match")
 
 
 class CanonVaultNlmTests(MisenTestCase):

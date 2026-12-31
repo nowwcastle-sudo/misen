@@ -6,7 +6,7 @@
 
 ### Delivery gate (`scene encode-webp`)
 
-```
+```text
 python "<skill_dir>/scripts/misen.py" scene encode-webp --input final/cut_07.png --out final/cut_07.webp --require-lossless
 ```
 
@@ -15,16 +15,16 @@ python "<skill_dir>/scripts/misen.py" scene encode-webp --input final/cut_07.png
 
 ### Cover title (`scene typeset`)
 
-`scene typeset --image master.png --title "제목" --out poster.webp [--size WxH] [--preset default_cream|playful_pop|cool_editorial|noir_gold|<file.json>] [--badge "텍스트"] [--font-role title_bold|title_playful|title_round|title_heavy|body] [--allow-lossy]`, or `--plan matrix_plan.json --phase gate_a`, draws a declarative OFL-backed cover treatment (`misen/typeset.py`; lower gradient, title stroke, optional pill badge; single Korean line, 2:3 output). Exit 0 written, 1 no cover in the chosen gate, 2 input error.
+`misen scene typeset --image master.png --title "제목" --out poster.webp [--size WxH] [--preset default_cream|playful_pop|cool_editorial|noir_gold|<file.json>] [--badge "텍스트"] [--font-role title_bold|title_playful|title_round|title_heavy|body] [--allow-lossy]`, or `--plan matrix_plan.json --phase gate_a`, draws a declarative OFL-backed cover treatment (`misen/typeset.py`; lower gradient, title stroke, optional pill badge; single Korean line, 2:3 output). Exit 0 written, 1 no cover in the chosen gate, 2 input error.
 - **Presets**: `default_cream` (cream fill, dark stroke), `playful_pop` (bright yellow/pink), `cool_editorial` (slate cool tone), `noir_gold` (gold on deep dark), or pass a custom JSON file path via `--preset`.
 - **Badge glyph fallback**: `--badge` sanitizes unsupported middle-dot glyphs (`·` -> `|`) automatically when the selected font lacks `U+00B7`.
-- **Font roles & OFL rights**: `--font-role` overrides the preset role using rig `typeset.font_paths` (Google OFL display fonts such as DoHyeon, BagelFatOne, Jua, GasoekOne) before generic discovery; list any font in the asset manifest and run `scene template-rights --template <id> --release-track <track> --asset-manifest assets.json` (exit 1 blocks it for that track).
+- **Font roles & OFL rights**: `--font-role` overrides the preset role using rig `typeset.font_paths` (Google OFL display fonts such as DoHyeon, BagelFatOne, Jua, GasoekOne) before generic discovery; list any font in the asset manifest and run `misen scene template-rights --template <id> --release-track <track> --asset-manifest assets.json` (exit 1 blocks it for that track).
 - **Master overwrite guard**: refuses (`ValueError`) whenever `--out` resolves to the same path as `--image`.
 - **VP8L lossless default**: `.webp` outputs enforce `require_lossless=True` (`webp_codec: VP8L`) by default and raise `ValueError` if oversized instead of silently emitting lossy `VP8_size_capped`. Pass `--allow-lossy` only for non-delivery draft previews.
 
 ### Showcase (`crack showcase`)
 
-`crack showcase --spec work_spec.json --asset-base-url https://assets.example.invalid/work --out showcase` writes a local `index.html` and a one-line banner file for the description. It publishes nothing; publishing is an external release that needs owner approval.
+`misen crack showcase --spec work_spec.json --asset-base-url https://assets.example.invalid/work --out showcase` writes a local `index.html` and a one-line banner file for the description. It publishes nothing; publishing is an external release that needs owner approval.
 - Exit 0 built; 1 refused for a Track B work (manifest `release_track`, spec `track`, `is_original_submission`), unsafe twins, personal data or credential patterns (including linked documents), `rights_verified: false`, a non-HTTPS URL or a non-ASCII file name; 2 input error (URL and file names are not echoed).
 - Fix the cause: on Track B build none before release; on a personal-data hit remove it from the spec or linked document; for exit 2 check that the URL is an HTTPS directory and files are ASCII `name.webp`.
 - Build one only for a safe-rated Track A work that passed a measured signal.

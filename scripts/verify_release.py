@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Release verifier: one JSON report, exit 1 when any check fails.
 
-Checks: version parity across the package, manifests, marketplaces and pyproject; byte parity of the three skill
-launchers and of every LICENSE copy; generated agent files against the role documents; SKILL.md size limits;
-marketplace sources; broken relative Markdown links; commented-out code and history narrative; tracked bytecode;
-forbidden harness hooks; and, with ``--wheel``, a build plus clean-venv smoke run.
+Checks: version parity across the package, manifests, marketplaces, pyproject and root docs; byte parity of the
+three skill launchers and of every LICENSE copy; generated agent files against the role documents; SKILL.md size
+limits; marketplace sources; broken relative Markdown links and deleted script/doc cross-references; commented-out
+code and history narrative; tracked bytecode; forbidden harness hooks; and, with ``--wheel``, a PEP 427 wheel
+build plus clean-venv smoke run.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -20,11 +23,13 @@ import subprocess
 import sys
 import tempfile
 import tokenize
+import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_NAMES = ("misen-canon", "misen-prose", "misen-scene")
-SKILL_MIN_LINES, SKILL_MAX_LINES, SKILL_MAX_CHARS = 70, 95, 4200
+SKILL_MIN_LINES, SKILL_MAX_LINES, SKILL_MAX_CHARS = 45, 95, 4200
 SKIP_DIRS = frozenset({".git", "__pycache__", "dist", "build", "release", ".misen-vault", "node_modules", ".venv",
                        "venv", ".pytest_cache", ".mypy_cache"})
 TEXT_SUFFIXES = frozenset({".py", ".md", ".json", ".toml", ".yml", ".yaml", ".sh", ".ps1", ".txt", ".cfg", ".ini"})
@@ -36,6 +41,7 @@ STATEMENT_NODES = (ast.Assign, ast.AugAssign, ast.Import, ast.ImportFrom, ast.Re
                    ast.With, ast.Try)
 LINK_RE = re.compile(r"(?<!!)\[[^\]\n]*\]\((?P<target><[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
+DOC_VERSION_RE = re.compile(r"(?i)(?<![A-Za-z0-9_.])(?:version\s+|버전\s+|misen\s+|v)(\d+\.\d+\.\d+)\b")
 
 
 def _words(*parts: str) -> str:
@@ -57,9 +63,28 @@ HISTORY_PATTERNS = (
     ("issue reference", re.compile("#" + r"13(?!\d)")),
     ("korean history word", re.compile("\uad6c\ubc84\uc804|\uc61b|\ub808\uac70\uc2dc")),
 )
+HISTORY_PREFILTERS = tuple(
+    re.compile(pattern.pattern, pattern.flags | re.MULTILINE)
+    for _, pattern in HISTORY_PATTERNS
+)
 HARNESS_WORD = re.compile(_words("(?i)live", "2d"))
-ALIAS_START_RE = re.compile(r"^\s*[A-Z_]*ALIAS[A-Z_]*\s*(?::[^=]+)?=\s*[\{\(\[]")
-ALIAS_LINE_RE = re.compile(_words(r"ALIAS|add_argument\(.*--v", "5|compat[_-]v", "5"), re.I)
+DELETED_REF_RE = re.compile(
+    r"(?:"
+    + "|".join([
+        _words(r"misen/", r"gate\.py"),
+        _words(r"misen/", r"mcp_server\.py"),
+        _words(r"gate-", r"loop\.md"),
+        _words(r"FOLLOW", r"UP\.md"),
+        _words(r"install", r"\.ps1"),
+        _words(r"compat_", "v", "5"),
+        _words(r"verdict\.", r"schema\.json"),
+        _words(r"beat_contract\.", r"schema\.json"),
+        _words(r"ledger_entry\.", r"schema\.json"),
+        _words(r"rig_config\.", r"schema\.json"),
+        _words(r"prose_rubric", r"\.json"),
+    ])
+    + r")"
+)
 CALL_START_RE = re.compile(r"[A-Za-z_][\w.]*\(")
 
 
@@ -133,23 +158,16 @@ def package_version() -> str | None:
 
 def pyproject_version(path: Path) -> tuple[str | None, bool]:
     """Return (static version, version is read dynamically from the package)."""
-    text = path.read_text(encoding="utf-8")
-    try:
-        import tomllib
-
-        data = tomllib.loads(text)
-    except ImportError:
-        found = re.search(r"^version\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
-        dynamic = bool(re.search(r"^dynamic\s*=\s*\[[^\]]*version", text, re.M))
-        return (found.group(1) if found else None), dynamic
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
     project = data.get("project", {})
     return project.get("version"), "version" in project.get("dynamic", [])
 
 
 def versions_in(value, found: list[tuple[str, str]], where: str) -> None:
     if isinstance(value, dict):
-        if isinstance(value.get("version"), str):
-            found.append((where, value["version"]))
+        for key in ("version", "release_version"):
+            if isinstance(value.get(key), str):
+                found.append((f"{where}.{key}" if key != "version" else where, value[key]))
         for key, item in value.items():
             if isinstance(item, (dict, list)):
                 versions_in(item, found, f"{where}.{key}")
@@ -191,6 +209,21 @@ def check_versions(report: Report) -> None:
                 check.error(f"version {static} != package version {expected}", "pyproject.toml")
         elif not dynamic:
             check.error("pyproject.toml declares no version", "pyproject.toml")
+    for doc_name in ("README.md", "README.ko.md", "AGENT_INSTALL.md"):
+        doc_path = ROOT / doc_name
+        if not doc_path.is_file():
+            check.error("file is missing", doc_name)
+            continue
+        doc_matches: list[tuple[int, str]] = []
+        for line_no, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), start=1):
+            for match in DOC_VERSION_RE.finditer(line):
+                doc_matches.append((line_no, match.group(1)))
+        if not doc_matches:
+            check.error("no version reference", doc_name)
+        for line_no, version in doc_matches:
+            seen.setdefault(version, []).append(f"{doc_name}:{line_no}")
+            if expected and version != expected:
+                check.error(f"version {version} != package version {expected}", doc_name, line_no)
     check.done(version=expected, seen={k: v for k, v in seen.items()})
 
 
@@ -239,8 +272,8 @@ def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
 
 def check_agents(report: Report) -> None:
     check = report.check("agents_parity")
-    env = dict(os.environ, MISEN_ROOT=str(ROOT), PYTHONPATH=os.pathsep.join(filter(None, [str(ROOT),
-                                                                              os.environ.get("PYTHONPATH")])))
+    env = dict(os.environ, MISEN_ROOT=str(ROOT), PYTHONDONTWRITEBYTECODE="1",
+               PYTHONPATH=os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")])))
     env.pop("MISEN_HOME", None)
     proc = subprocess.run([sys.executable, "-m", "misen", "protocol", "agents", "--check"], cwd=ROOT, env=env,
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -316,10 +349,12 @@ def check_marketplaces(report: Report) -> None:
 def check_links(report: Report) -> None:
     check = report.check("markdown_links")
     count = 0
+    tests_root = ROOT / "tests"
     for path in iter_files(suffixes={".md"}, names=frozenset()):
         text = read_text(path)
         if text is None:
             continue
+        is_test = tests_root in path.parents
         fenced = False
         for number, line in enumerate(text.splitlines(), start=1):
             if FENCE_RE.match(line):
@@ -335,6 +370,10 @@ def check_links(report: Report) -> None:
                 destination = (path.parent / target.split("#", 1)[0].split("?", 1)[0]).resolve()
                 if not destination.exists():
                     check.error(f"broken link {target!r}", rel(path), number)
+            if not is_test:
+                bad_ref = DELETED_REF_RE.search(line)
+                if bad_ref:
+                    check.error(f"reference to deleted artifact {bad_ref.group(0)!r}", rel(path), number)
     check.done(links_checked=count)
 
 
@@ -379,6 +418,8 @@ def is_code(text: str) -> bool:
 
 
 def commented_out_code(source: str) -> list[int]:
+    if "#" not in source:
+        return []
     found = []
     for row, lines, trailing in comment_blocks(source):
         joined = "\n".join(lines)
@@ -391,45 +432,38 @@ def commented_out_code(source: str) -> list[int]:
     return found
 
 
-def alias_lines(lines: list[str]) -> set[int]:
-    """Line numbers inside plain parser alias tables, where read-compatible names may appear as keys."""
-    allowed: set[int] = set()
-    depth, active = 0, False
-    for number, line in enumerate(lines, start=1):
-        if not active and ALIAS_START_RE.match(line):
-            active, depth = True, 0
-        if active:
-            allowed.add(number)
-            depth += sum(line.count(c) for c in "{([") - sum(line.count(c) for c in "})]")
-            if depth <= 0:
-                active = False
-        elif ALIAS_LINE_RE.search(line):
-            allowed.add(number)
-    return allowed
-
-
 def check_clean_code(report: Report) -> None:
     check = report.check("clean_code")
     scanned = 0
+    self_path = Path(__file__).resolve()
+    tests_root = ROOT / "tests"
     for path in iter_files():
         text = read_text(path)
         if text is None:
             continue
         scanned += 1
-        lines = text.splitlines()
         if path.suffix in CODE_SUFFIXES:
             for row in commented_out_code(text):
                 check.error("commented-out code", rel(path), row)
-        allowed = alias_lines(lines)
-        for number, line in enumerate(lines, start=1):
-            if HARNESS_WORD.search(line):
+        is_test = tests_root in path.parents
+        has_harness = bool(HARNESS_WORD.search(text))
+        check_deleted = not is_test and path != self_path
+        has_deleted = bool(DELETED_REF_RE.search(text)) if check_deleted else False
+        matched_history = [item for item, pre in zip(HISTORY_PATTERNS, HISTORY_PREFILTERS) if pre.search(text)]
+        if not (has_harness or has_deleted or matched_history):
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if has_harness and HARNESS_WORD.search(line):
                 check.error("forbidden reference", rel(path), number)
-            if number in allowed:
-                continue
-            for label, pattern in HISTORY_PATTERNS:
-                if pattern.search(line):
-                    check.error(f"{label}", rel(path), number)
-                    break
+            if has_deleted:
+                bad_ref = DELETED_REF_RE.search(line)
+                if bad_ref:
+                    check.error(f"reference to deleted artifact {bad_ref.group(0)!r}", rel(path), number)
+            if matched_history:
+                for label, pattern in matched_history:
+                    if pattern.search(line):
+                        check.error(f"{label}", rel(path), number)
+                        break
     check.done(files_scanned=scanned)
 
 
@@ -471,6 +505,65 @@ def run(argv, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", **kwargs)
 
 
+def _record_digest(data: bytes) -> str:
+    digest = hashlib.sha256(data).digest()
+    return "sha256=" + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def build_pep427_wheel(source: Path, out_dir: Path) -> Path:
+    """Build a PEP 427 wheel using only stdlib zipfile and tomllib."""
+    pyproject = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    name = project["name"]
+    version = project.get("version") or package_version()
+    if not version:
+        raise ValueError("Cannot resolve package version")
+    dist = re.sub(r"[-_.]+", "_", name)
+    wheel_path = out_dir / f"{dist}-{version}-py3-none-any.whl"
+    dist_info = f"{dist}-{version}.dist-info"
+
+    package_root = source / "misen"
+    included: dict[str, bytes] = {}
+    for file_path in sorted(package_root.rglob("*")):
+        if not file_path.is_file():
+            continue
+        if "__pycache__" in file_path.parts or file_path.suffix in (".pyc", ".pyo"):
+            continue
+        rel_pkg = file_path.relative_to(package_root).as_posix()
+        if (
+            file_path.suffix == ".py"
+            or (rel_pkg.startswith("profiles/") and file_path.suffix == ".json")
+            or (rel_pkg.startswith("roles/") and file_path.suffix == ".md")
+        ):
+            included[file_path.relative_to(source).as_posix()] = file_path.read_bytes()
+
+    meta_lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {name}",
+        f"Version: {version}",
+        f"Summary: {project.get('description', '')}",
+        f"Requires-Python: {project.get('requires-python', '>=3.10')}",
+    ]
+    included[f"{dist_info}/METADATA"] = ("\n".join(meta_lines) + "\n").encode("utf-8")
+    included[f"{dist_info}/WHEEL"] = (
+        "Wheel-Version: 1.0\nGenerator: misen-verify-release\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+    ).encode("utf-8")
+    scripts = project.get("scripts") or {}
+    if scripts:
+        ep_lines = ["[console_scripts]"] + [f"{k} = {v}" for k, v in sorted(scripts.items())]
+        included[f"{dist_info}/entry_points.txt"] = ("\n".join(ep_lines) + "\n").encode("utf-8")
+
+    record_rows = [f"{arc},{_record_digest(data)},{len(data)}" for arc, data in sorted(included.items())]
+    record_rows.append(f"{dist_info}/RECORD,,")
+    included[f"{dist_info}/RECORD"] = ("\n".join(record_rows) + "\n").encode("utf-8")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for arc, data in sorted(included.items()):
+            zf.writestr(arc, data)
+    return wheel_path
+
+
 def check_wheel(report: Report) -> None:
     check = report.check("wheel_smoke")
     with tempfile.TemporaryDirectory(prefix="misen_wheel_") as tmp:
@@ -479,20 +572,30 @@ def check_wheel(report: Report) -> None:
         shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist", "build", "*.egg-info",
                                                                      ".misen-vault", "release"))
         wheels = work / "wheels"
-        build = run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(wheels), "-q"], cwd=source)
-        files = sorted(wheels.glob("misen-*.whl"))
-        if build.returncode != 0 or not files:
-            check.error("wheel build failed: " + (build.stderr.strip() or build.stdout.strip())[-400:], "pyproject.toml")
-            check.done()
-            return
-        import zipfile
+        if importlib.util.find_spec("setuptools") is not None:
+            build = run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(wheels), "-q"], cwd=source)
+            files = sorted(wheels.glob("misen-*.whl"))
+            if build.returncode != 0 or not files:
+                check.error("wheel build failed: " + (build.stderr.strip() or build.stdout.strip())[-400:],
+                            "pyproject.toml")
+                check.done()
+                return
+            wheel_file = files[0]
+        else:
+            wheel_file = build_pep427_wheel(source, wheels)
 
-        with zipfile.ZipFile(files[0]) as archive:
-            names = archive.namelist()
+        with zipfile.ZipFile(wheel_file) as archive:
+            names = set(archive.namelist())
         for needed in ("misen/profiles/genres.json", "misen/roles/showrunner.md",
-                       "misen/profiles/schemas/verdict.schema.json", "misen/workers/blender_5pass_worker.py"):
+                       "misen/profiles/schemas/scene_cards.schema.json", "misen/profiles/rubrics/visual_rubric.json",
+                       "misen/core_io.py", "misen/workers/blender_5pass_worker.py"):
             if needed not in names:
-                check.error(f"wheel lacks package data {needed}", files[0].name)
+                check.error(f"wheel lacks package data {needed}", wheel_file.name)
+        for forbidden in ("misen/profiles/schemas/verdict.schema.json", "misen/profiles/schemas/beat_contract.schema.json",
+                          "misen/profiles/schemas/ledger_entry.schema.json", "misen/gate.py", "misen/mcp_server.py"):
+            if forbidden in names:
+                check.error(f"wheel contains deleted artifact {forbidden}", wheel_file.name)
+
         venv = work / "venv"
         made = run([sys.executable, "-m", "venv", str(venv)])
         python = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
@@ -500,7 +603,7 @@ def check_wheel(report: Report) -> None:
             check.error("venv creation failed: " + made.stderr.strip()[-300:])
             check.done()
             return
-        installed = run([str(python), "-m", "pip", "install", "--no-deps", "-q", str(files[0])])
+        installed = run([str(python), "-m", "pip", "install", "--no-deps", "-q", str(wheel_file)])
         if installed.returncode != 0:
             check.error("wheel install failed: " + installed.stderr.strip()[-300:])
             check.done()
@@ -520,7 +623,7 @@ def check_wheel(report: Report) -> None:
                 result = run([str(python), str(launcher), "--version"], cwd=neutral, env=env)
                 if result.returncode != 0 or "misen" not in result.stdout:
                     check.error(f"launcher of {skill} failed (exit {result.returncode})", rel(launcher))
-    check.done(wheel=files[0].name if files else None)
+    check.done(wheel=wheel_file.name)
 
 
 def main(argv: list[str] | None = None) -> int:

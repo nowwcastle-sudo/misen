@@ -11,9 +11,9 @@ import math
 import re
 import struct
 import unicodedata
-from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
+
+from misen import core_io
 
 RATIOS = {"cover": (2 / 3, "2:3 표지"), "card": (3 / 2, "3:2 감정카드"), "banner": (16 / 9, "16:9 배너"),
           "ending": (1005 / 1490, "엔딩카드"), "banner3": (3.0, "3:1 배너"), "square": (1.0, "1:1")}
@@ -37,7 +37,6 @@ HAND_EDGE_MIN_PX, HAND_FRAME_HEIGHT_MIN = 18, 0.08
 SHOULDER_FACE_MIN, FORESHORTEN_DIFF_MAX = 1.15, 0.56
 GATE_1A_EXIT_PENDING = 3
 HOLISTIC_FIELDS = ("cut_id", "verdict", "summary", "blockers", "minors")
-JUDGE_PROVENANCE = "gate-spawned"
 
 CALIPER_LONG_EDGE_MAX = 1568
 CALIPER_TILE_OVERLAP = 0.1
@@ -325,7 +324,7 @@ def _sheet_font(size: int = 20):
     from PIL import ImageFont
 
     try:
-        from misen.studio_graph import resolve_font
+        from misen.typeset import resolve_font
 
         path = resolve_font("title_bold")
         if path is not None:
@@ -465,7 +464,7 @@ def inspect_batch(directory: Path, plan: dict, *, geometry_only: bool = False, r
                     path, kind=qa_kind, require_2k=require_2k, require_8k=require_8k,
                     min_long_edge=min_long_edge, geometry_only=geometry_only, _ref_features=ref_features,
                     fixed_gate=fixed_gate)
-                digest = sha256(path.read_bytes()).hexdigest()
+                digest = core_io.sha256_file(path)
                 if not geometry_only:
                     available.append((asset, path))
                     if kind in {"cover", "ending"} or asset.get("tier") in (3, "tier3") or age_gate:
@@ -537,22 +536,17 @@ def inspect_batch(directory: Path, plan: dict, *, geometry_only: bool = False, r
                 "min_edge_ratio": min(x["edge_density_ratio"] for x in rows),
                 "max_edge_ratio": max(x["edge_density_ratio"] for x in rows),
             }
-    temporary = output / f".reroll_queue-{uuid4().hex}.tmp"
-    try:
-        temporary.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(prior_path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    core_io.atomic_write_text(prior_path, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return report
 
 
-def _box_mean(values, radius: int):
+def box_mean(values, radius: int):
     import numpy as np
 
+    out = np.asarray(values, dtype=np.float64)
     if radius <= 0:
-        return values
+        return out
     size = 2 * radius + 1
-    out = values
     for axis in (0, 1):
         pad = [(radius, radius) if a == axis else (0, 0) for a in (0, 1)]
         c = np.cumsum(np.pad(out, pad, mode="edge"), axis=axis)
@@ -560,6 +554,9 @@ def _box_mean(values, radius: int):
         n = c.shape[axis]
         out = (np.take(c, range(size, n), axis=axis) - np.take(c, range(0, n - size), axis=axis)) / size
     return out
+
+
+_box_mean = box_mean
 
 
 def compute_flat_region_noise(gray_arr, patch_size: int = FLAT_PATCH_PX, flat_percentile: float = FLAT_PERCENTILE) -> dict:
@@ -577,7 +574,7 @@ def compute_flat_region_noise(gray_arr, patch_size: int = FLAT_PATCH_PX, flat_pe
     if g.max() <= 1.0 + 1e-9:
         g = g * 255.0
     ps = int(patch_size) if min(g.shape) >= 2 * int(patch_size) else max(8, min(g.shape) // 4)
-    low = _box_mean(g, 2)
+    low = box_mean(g, 2)
     grad = np.zeros_like(low)
     grad[:, :-1] += np.abs(np.diff(low, axis=1))
     grad[:-1, :] += np.abs(np.diff(low, axis=0))
@@ -691,9 +688,9 @@ def inspect_image_relative(image_path, baseline_profile: dict, *, kind: str = "s
 
 
 def build_local_360px_lightbox_html(items, out_html_path, *, title: str = "360px Mobile & 2K Loupe QA",
-                                    embed: bool = True) -> Path:
-    """Single-file HTML: every image at 360px width, a right-17% (x >= 299px) UI mask toggle, a 1:1 loupe on click
-    and QA badges. No external resources."""
+                                    embed: bool = False) -> Path:
+    """HTML QA sheet: every image at 360px width, a right-17% (x >= 299px) UI mask toggle, a 1:1 loupe on click
+    and QA badges. Defaults to relative file links (pass ``embed=True`` for base64 data URIs)."""
     import base64
     import os
     from html import escape
@@ -754,9 +751,7 @@ loupe.onclick=()=>{{loupe.style.display='none';}};
 document.addEventListener('keydown',e=>{{if(e.key==='Escape')loupe.style.display='none';}});
 </script></body></html>
 """
-    out_html_path.parent.mkdir(parents=True, exist_ok=True)
-    out_html_path.write_text(html, encoding="utf-8")
-    return out_html_path
+    return core_io.atomic_write_text(out_html_path, html)
 
 
 def judge_rubric() -> dict:
@@ -837,29 +832,23 @@ def check_anatomy_boxes(boxes: dict, width: int, height: int) -> dict:
 
 def check_holistic_verdict(verdict, cut_id: str, rubric: dict | None = None,
                            image_sha256: str | None = None) -> dict:
-    """Validate a holistic verdict for one cut and say who produced it.
+    """Validate a holistic verdict for one cut and record who produced it.
 
-    A ``misen judge run --out`` report (``provenance: gate-spawned``) counts when it judged these exact bytes.
-    A hand-written verdict in the same schema counts only with ``author: owner``; any other author, or none,
-    turns a PASS into ``owner_review``: the cut waits for the owner or a judge run instead of passing.
+    A hand-written verdict counts as ``pass`` only with ``author: owner``; any other author, or none,
+    turns a PASS into ``owner_review`` so the cut waits for the owner instead of passing automatically.
     """
     rubric = rubric or judge_rubric()
     if not isinstance(verdict, dict):
         return {"status": "fail", "errors": ["holistic verdict는 JSON 객체여야 합니다."]}
     errors = []
-    if verdict.get("provenance") == JUDGE_PROVENANCE:
-        provenance, author = "judge_run", "misen judge run"
-        missing = [key for key in ("verdict", "blockers", "minors", "submission_sha256") if key not in verdict]
-        if image_sha256 and verdict.get("submission_sha256") not in (None, image_sha256):
-            errors.append("judge run 판정이 이 이미지와 다른 바이트를 심사했습니다(submission_sha256 불일치).")
-        summary = verdict.get("summary") or " ".join(str(s) for s in verdict.get("summaries") or [])
-    else:
-        author = str(verdict.get("author") or "unrecorded")
-        provenance = "owner" if author == "owner" else "hand_written"
-        missing = [key for key in HOLISTIC_FIELDS if key not in verdict]
-        if verdict.get("cut_id") != cut_id:
-            errors.append(f"holistic verdict가 다른 컷({verdict.get('cut_id')!r})의 판정입니다(기대 {cut_id!r}).")
-        summary = verdict.get("summary", "")
+    author = str(verdict.get("author") or "unrecorded")
+    provenance = "owner" if author == "owner" else "hand_written"
+    missing = [key for key in HOLISTIC_FIELDS if key not in verdict]
+    if verdict.get("cut_id") != cut_id:
+        errors.append(f"holistic verdict가 다른 컷({verdict.get('cut_id')!r})의 판정입니다(기대 {cut_id!r}).")
+    if image_sha256 and verdict.get("submission_sha256") not in (None, image_sha256):
+        errors.append("holistic verdict가 이 이미지와 다른 바이트를 심사했습니다(submission_sha256 불일치).")
+    summary = verdict.get("summary", "")
     if missing:
         errors.append(f"holistic verdict 필드 누락 {missing}.")
     blockers = verdict.get("blockers") if isinstance(verdict.get("blockers"), list) else []
@@ -918,19 +907,16 @@ def run_gate_1a(image: Path, *, kind: str = "card", baseline: dict | None = None
         if holistic is None:
             res["holistic"] = {
                 "status": "pending", **rubric,
-                "next_command": "python -m misen judge run --project <dir> --submission <sha256 of the frozen image> --out <report.json>",
                 "manual_alternative": "소유자가 직접 1:1로 본 판정만 같은 스키마에 author: owner를 붙여 "
                                       "--holistic-verdict로 넘긴다. 에이전트가 쓴 판정은 owner_review로 멈춘다."}
-            pending.append("전체 의미 판정 없음: judge run --out 보고서나 소유자 판정(author: owner)을 --holistic-verdict로.")
+            pending.append("전체 의미 판정 없음: 소유자 판정(author: owner)을 --holistic-verdict로.")
         else:
             res["holistic"] = check_holistic_verdict(holistic, image.stem, rubric,
-                                                     image_sha256=sha256(image.read_bytes()).hexdigest())
+                                                     image_sha256=core_io.sha256_file(image))
             errors.extend(res["holistic"]["errors"])
             if res["holistic"]["status"] == "owner_review":
-                res["holistic"]["next_command"] = ("python -m misen judge run --project <dir> "
-                                                   "--submission <sha256 of the frozen image> --out <report.json>")
-                pending.append(f"holistic PASS 작성자 {res['holistic']['author']!r}: misen judge run 결과가 아니므로 "
-                               "소유자 검토나 judge run 보고서가 필요합니다(owner_review).")
+                pending.append(f"holistic PASS 작성자 {res['holistic']['author']!r}: "
+                               "소유자 검토(author: owner)가 필요합니다(owner_review).")
     status = "fail" if errors or (strict and warnings) else "pending" if pending else "pass"
     ok = status != "fail" if defer_holistic else status == "pass"
     res.update(ok=ok, errors=errors, warnings=warnings,
@@ -1073,13 +1059,14 @@ def _cmd_qa(args) -> int:
                     res["relative"] = rel
                     res["ok"] = res["ok"] and rel["ok"]
             if args.lightbox_out:
-                res["lightbox_html"] = str(build_local_360px_lightbox_html(_lightbox_items(args, res), args.lightbox_out))
+                res["lightbox_html"] = str(build_local_360px_lightbox_html(
+                    _lightbox_items(args, res), args.lightbox_out, embed=args.embed))
     except (ValueError, OSError, struct.error, KeyError, TypeError) as exc:
         res = {"ok": False, "errors": [str(exc)], "warnings": [], "exit": 2}
     text = json.dumps(res, ensure_ascii=False, indent=2)
     print(text)
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(args.out, text + "\n")
     if res.get("exit") == 2:
         return 2
     if res.get("gate_1a", {}).get("status") == "pending":
@@ -1100,7 +1087,9 @@ def register(cli) -> None:
     source.add_argument("--batch-dir", type=Path)
     source.add_argument("--calibrate", type=Path, nargs="+", help="Stage-0 approved cuts: compute the relative baseline")
     parser.add_argument("--relative-baseline", type=Path, help="template profile JSON or --calibrate result JSON")
-    parser.add_argument("--lightbox-out", type=Path, help="360px mobile and 1:1 loupe single-file HTML")
+    parser.add_argument("--lightbox-out", type=Path, help="360px mobile and 1:1 loupe HTML")
+    parser.add_argument("--embed", action="store_true",
+                        help="embed images as base64 data URIs in --lightbox-out HTML (default: file links)")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--max-mb", type=float, default=5.0)
     parser.add_argument("--sheet-out", type=Path)
@@ -1118,7 +1107,6 @@ def register(cli) -> None:
     parser.add_argument("--anatomy-boxes", type=Path,
                         help="Gate 1A: {face_bbox, hand_bboxes, shoulder_width_px?, limb_lengths_px?} JSON")
     parser.add_argument("--holistic-verdict", type=Path,
-                        help="Gate 1A: a misen judge run --out report, or an owner-written verdict "
-                             "{cut_id, verdict, summary, blockers, minors, author: owner}")
+                        help="Gate 1A: owner-written verdict {cut_id, verdict, summary, blockers, minors, author: owner}")
     parser.add_argument("--out", help="also write the JSON report to this file")
     parser.set_defaults(func=_cmd_qa, visual=True)

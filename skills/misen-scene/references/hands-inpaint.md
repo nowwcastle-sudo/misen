@@ -4,7 +4,7 @@ LLLite: `commands.md`, Node and model terms. Height floor and five spots: SKILL.
 
 ## Contract
 
-```
+```text
 python "<skill_dir>/scripts/misen.py" scene inpaint-check --original cut.png --result cut_fixed.png --mask hand_mask.png --crop x0,y0,x1,y1
 ```
 
@@ -35,10 +35,8 @@ Triage in order; stop at the first step that matches.
 The inpaint recipe, when the gate allows it:
 1. Mask hand plus wrist plus part of the contact prop (grow 8 to 12, blur 12 to 16); a fingertip-only mask misaligns the arm.
 2. Crop 2.2 to 2.5x of context at 1024x1024; crop sides must be multiples of 16 or the LLLite quietly bypasses.
-3. Same template plus the inpaint LLLite patch and differential diffusion: denoise 0.58 to 0.72, crop seeds 2 to 3, optional line restoration. For finger topology add the 21-keypoint hand-pose guide. These numbers come from the measured setup; when `scene template-show` reports `environment.status: drift`, test them on one cut first.
+3. Same template plus the inpaint LLLite patch and differential diffusion: denoise 0.58 to 0.72, crop seeds 2 to 3, optional line restoration. For finger topology add the 21-keypoint hand-pose guide. LLLite `end_percent` is clipped to 0.45 by guard 5.
 4. Stitch with `mask == 0` pixels preserved, run `inpaint-check`, then review the whole frame: upper-arm to forearm length, wrist angle, a straight line to the held prop.
-
-LLLite `end_percent` is clipped to 0.45 by guard 5; its effect in inpainting is unmeasured.
 
 ## NEVER
 

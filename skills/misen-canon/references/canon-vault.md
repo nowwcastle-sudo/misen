@@ -8,11 +8,11 @@ Routing, load rules, stop conditions and NEVER rules are in SKILL.md only.
 | Layer | Holds | Rule |
 |---|---|---|
 | V1 local files | `canon_packs/<pack>.md`, `nlm_manifest.json`, manuscript, cards, layouts | The only write master. Commit every change. |
-| V2 mirror | one private notebook per work, one source per pack (only with `--backend nlm`) | Built from V1 by `sync`. Never edited by hand. |
+| V2 mirror | one private notebook per work, one source per pack (optional `--backend nlm`) | Built from V1 by `sync`. Never edited by hand. |
 | V3 query | `canon query`, `canon verify-span` | Reads the active revision of the named packs only. |
 
-The default backend is `local-markdown`: pinned revisions and offline term search over the pack files.
-Choose `nlm` only for a long serial where server-side retrieval is worth sending the text to a third party.
+The default backend is `local-markdown`: pinned revisions and offline term search over the pack files confined strictly under `--work-dir`.
+Choose optional `nlm` only for a long serial where server-side retrieval is worth sending the text to a third party.
 
 ## Where values live
 
@@ -23,27 +23,27 @@ Meaning (arcs, relations, rules, reasons) is pack text. Values stay in the proje
 | scene ids, props used, reach, sightlines | `scene_cards.json` |
 | stats, endings, keyword books, start settings | `crack_package.json` (compiled to `work_spec.json`) |
 | prop coordinates, blocking objects | `stage/<location_id>/layout.json` |
-| room size and prop colors | `stage/<location_id>/stage_spec.json` |
+| optional room size and prop colors | `stage/<location_id>/stage_spec.json` |
 | exact quotes | the manuscript files |
 
 Any other value (a character's hex palette, an id list) goes in a JSON file the project names; the pack cites that path.
-A pack may be built from several files: `nlm_manifest.json` key `pack_sources`, e.g. `{"P4_manuscript": ["manuscript/vol2/*.md"]}` (globs relative to `--work-dir`).
+A pack may be built from several files: `nlm_manifest.json` key `pack_sources`, e.g. `{"P4_manuscript": ["manuscript/vol2/*.md"]}` (globs relative to `--work-dir`; `..` and escaping symlinks are rejected).
 
 ## What becomes canon, and which source wins
 
-- Promotion: a fact enters a pack from an approved scene (a gate PASS, visible under `approved/`) or from an owner decision. Draft text, notebook answers and agent inferences are proposals: show them to the owner, and on approval log the decision in P8 before writing it into its pack.
+- Promotion: a fact enters a pack from an approved beat (`misen project approve`, recorded in `state.json`) or from an owner decision. Draft text, notebook answers and agent inferences are proposals: show them to the owner, and on approval log the decision in P8 before writing it into its pack.
 - Precedence: approved manuscript text (P4) wins over P1-P3 and P5-P7, because readers have seen it. Amend the losing pack and add a P8 entry: what conflicted, which won, the scene id.
 - A retcon (changing the manuscript instead) is owner-only: revise through misen-prose, then log it in P8.
 - Two non-manuscript packs disagree: the later P8 decision wins; with no decision, ask the owner. P8 explains changes; it never overrides text.
 
 ## Commands in order
 
-1. `canon provision --slug <slug> [--title T] [--backend nlm]`: writes `nlm_manifest.json` and eight stub packs (`# <pack>` only). Running it again changes nothing; an existing manifest alias is always kept. With `nlm` it also creates a notebook and checks that sharing is private (public: exit 2, make it private, rerun).
+1. `canon provision --slug <slug> [--title T] [--backend nlm]`: validates `slug` (`[A-Za-z0-9_-]+`), writes `nlm_manifest.json` and eight stub packs (`# <pack>` only). Running it again changes nothing; an existing manifest alias is always kept. With `nlm` it also creates a notebook and checks that sharing is private (public: exit 2, make it private, rerun).
 2. Edit `canon_packs/<pack>.md`, then `canon sync [--packs P3_plot,P4_manuscript]`. Only packs whose body hash changed get a new revision. Local files hold the body only; sync prepends the YAML header (`pack_id`, `rev`, `git_sha`, `supersedes`, `sha256`, ...) to the revision it pins.
 3. `canon query --packs <ids> --question "..."` (or `--question-file q.txt`). `--limit N` caps local matches (default 8); `--keep-cited-text` only when the quote itself is needed.
 4. `canon verify-span --span-file quote.txt [--packs <ids>] [--remote]` before a quote enters canon.
-5. `canon studio-export --artifact data_table|mind_map|audio_critique|reader_briefing --confirm` (nlm only). `reader_briefing` also needs `--spoiler-safe`, which keeps only world and cast packs.
-6. `canon retire-cleanup` prints the delete list and exits 2; add `--confirm` only after the owner approves that batch. Deletion is permanent.
+5. `canon studio-export --artifact data_table|mind_map|audio_critique|reader_briefing --confirm` (optional `nlm` only). `reader_briefing` also needs `--spoiler-safe`, which keeps only world and cast packs.
+6. `canon retire-cleanup` (optional `nlm` only) prints the delete list and exits 2; add `--confirm` only after the owner approves that batch. Deletion is permanent.
 
 ## Reading the active revision
 
@@ -51,7 +51,7 @@ nlm backend only: the question template needs each pack's active `rev`. Two sour
 - `canon sync` (safe to rerun): every pack prints `{"pack", "status", "rev"}`; `unchanged` means that `rev` is active.
 - `nlm_manifest.json`: `packs.<pack>.active.rev` (null means never synced; sync first).
 
-```
+```text
 [Scope] Answer only from P3_plot r0007 and P4_manuscript r0012.
 [Question] One concrete question.
 [Format] Cite per claim; say "no evidence" when unsupported.
@@ -101,12 +101,12 @@ Mismatch: the source is recorded `rejected`, the active revision stays, exit 1. 
 ## Queries
 
 - `--packs` is required. One question per call, at most 3,000 characters. Each call starts a new conversation.
-- nlm backend: cited text is stripped by default; each citation returns `{source_id, pack_id, rev}` (a measured reply fell from 3.8 KB to about 1 KB). A citation of a retired revision sets `stale_citations` and `ok: false`.
+- nlm backend: cited text is stripped by default; each citation returns `{source_id, pack_id, rev}`. A citation of a retired revision sets `stale_citations` and `ok: false`.
 - local backend: `answer` is null; `matches` are pack lines ranked by how many question words they share, each with `pack_id`, `rev`, `file`, `line`. Rephrase with the words the pack would use before concluding anything from few matches. Every word of `--question` is tokenized as a search term: send bare keywords the pack would contain, never the nlm template. `answer` is null by design; open the matched `file` at `line` and read it.
 
 ## Exact quotes
 
-`verify-span` compares the exact NFC text (up to 1,800 characters) against the files that make up the named packs (all eight when `--packs` is omitted), and returns `exact_match` with file and offset, or `not_found`. It does not read arbitrary paths.
+`verify-span` compares the exact NFC text (up to 1,800 characters) against the files that make up the named packs (all eight when `--packs` is omitted), and returns `exact_match` with file and offset, or `not_found`. It does not read arbitrary paths outside `--work-dir`.
 A quote from a closed volume kept outside the packs is checked by exact text search in that file (for example `grep -F`).
 `--remote` (nlm only) also requires the quote's render fingerprint in the active notebook source.
 

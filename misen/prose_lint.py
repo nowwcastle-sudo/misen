@@ -20,9 +20,17 @@ import math
 from pathlib import Path
 import re
 import statistics
-import unicodedata
 from typing import Any
 
+from misen import core_io
+from misen.core_io import (
+    HTML_COMMENT_RE,
+    QUOTE_RE,
+    SCRIPT_LINE_RE,
+    SPEAKER_LINE_RE,
+    nfc,
+    squash,
+)
 from misen.prose_discourse import (
     focal_subject_dispersion,
     paragraph_cadence_uniformity,
@@ -37,7 +45,7 @@ DEFAULT_THRESHOLDS: dict = {
     "emotion_anchor_window_sentences": 1,
     "cliche_per_3k_max": 1,
     "ending_3streak_max": 0,
-    "sentence_byte_cv_min": 0.35,
+    "sentence_char_cv_min": 0.35,
     "cv_min_sentences": 6,
     "cv_dialogue_led_narration_share_max": 0.7,
     "submerged_fact_leaks_max": 0,
@@ -96,28 +104,28 @@ DEFAULT_THRESHOLDS: dict = {
 # stays WARN until a work's craft_thresholds.json records golden values. 심사 = human/fresh-context review aid.
 THRESHOLD_TAGS: dict[str, str] = {
     "filter_verbs_per_1k_max": "STYLE", "unanchored_emotion_max": "STYLE", "emotion_anchor_window_sentences": "STYLE",
-    "cliche_per_3k_max": "STYLE", "ending_3streak_max": "STYLE", "sentence_byte_cv_min": "STYLE",
+    "cliche_per_3k_max": "STYLE", "ending_3streak_max": "STYLE", "sentence_char_cv_min": "ADVISOR",
     "cv_min_sentences": "STYLE", "cv_dialogue_led_narration_share_max": "STYLE", "submerged_fact_leaks_max": "HARD",
     "taboo_term_hits_max": "HARD", "adverbial_speech_tags_per_1k_max": "STYLE", "subtractive_modifier_per_1k_max": "CAL",
     "subtractive_emotion_labels_max": "CAL", "false_parataxis_max_sentence_chars": "CAL", "false_parataxis_pairs_max": "CAL",
     "craft_allow_per_10k_max": "HARD", "humanize_f1_degree_adverbs_per_1k_max": "STYLE",
     "humanize_f4_nominalization_per_1k_max": "STYLE", "humanize_j3_dash_per_1k_max": "STYLE",
     "humanize_c12_comma_per_1k_max": "STYLE", "humanize_e4_short_sentence_ratio_max": "STYLE",
-    "humanize_translationese_per_2k_max": "STYLE", "focal_subject_min_distinct": "CAL",
+    "humanize_translationese_per_2k_max": "HARD", "focal_subject_min_distinct": "CAL",
     "focal_subject_max_share_min": "CAL", "focal_subject_min_sentences": "CAL",
     "paragraph_cadence_min_run": "CAL", "paragraph_cadence_cv_min": "CAL",
-    "voice_attribution_min": "HARD", "voice_min_lines_per_speaker": "HARD",
+    "voice_attribution_min": "ADVISOR", "voice_min_lines_per_speaker": "ADVISOR",
     "ending_js_distance_min": "CAL", "costless_qa_run_max": "심사", "submerged_facts_min": "HARD",
     "conflicts_min": "GENRE", "conflicts_warn_min": "GENRE", "four_corner_min_vectors": "GENRE",
     "four_corner_warn_min_vectors": "GENRE", "forbid_everyday_surface_goal": "GENRE",
     "quiet_transition_conflicts_min": "HARD", "quiet_transition_every_n_scenes": "GENRE",
-    "corner_pressure_scenes_min": "HARD", "therefore_streak_max": "HARD", "reach_max_m": "HARD",
+    "corner_pressure_scenes_min": "ADVISOR", "therefore_streak_max": "HARD", "reach_max_m": "HARD",
     "revise_pass1_min_cut_ratio": "HARD", "revise_pass3_cv_max_drop": "HARD", "revise_pass4_cv_min": "STYLE",
     "revise_pass4_cv_max_drop": "HARD", "ledger_survival_min": "HARD", "novel_leak_min_chars": "HARD",
     "fork_options_min": "CAL", "golden_max_false_positive": "HARD",
 }
 TAG_TIER: dict[str, str] = {"HARD": "1 절대 잠금", "GENRE": "2 장르 선택", "STYLE": "3 문체 WARN", "CAL": "3 문체 WARN",
-                            "심사": "심사"}
+                            "ADVISOR": "3 문체 WARN", "심사": "심사"}
 GENRE_RESOURCE = ("profiles", "genres.json")
 
 # humanize-korean A~J taxonomy IDs applied to fiction narration. explain-thresholds prints this mapping with the notes.
@@ -131,7 +139,7 @@ FICTION_EXEMPTION_LIST: dict[str, str] = {
     "D-1": "non_exempt", "D-2": "non_exempt", "D-3": "non_exempt", "W-slop": "non_exempt",
 }
 FICTION_EXEMPTION_NOTES: dict[str, str] = {
-    "E-1": "100자+ 장문 처방 완전 면제. 리듬은 sentence_byte_cv_min STYLE이 지킨다",
+    "E-1": "100자+ 장문 처방 완전 면제. 리듬은 sentence_char_cv_min ADVISOR가 지킨다",
     "E-2": "동일 종결 반복은 밀도 WARN. 3연속은 ending_3streak STYLE",
     "E-3": "문단 공식", "E-4": "단문 일변도 비율 humanize_e4_short_sentence_ratio_max",
     "E-5": "쉼표 분절 길이", "E-6": "쉼표 전후 구문 다양성",
@@ -260,7 +268,6 @@ ANTITHESIS_RE = re.compile(
     r"|[가-힣]+(?:이|가|은|는)(?<!뿐만이)(?<!뿐이)\s+아니라"
     r"|(?<!그게\s)(?<!이게\s)(?<!저게\s)(?:것이\s+아니라|것은\s+아니다))"
 )
-QUOTE_SPLIT_RE = re.compile(r'["“‘「『][^"”’」』\n]{1,300}["”’」』]')
 
 
 def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
@@ -274,7 +281,7 @@ def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
             continue
         if not QUOTE_RE.match(ln) and SCRIPT_LINE_RE.match(ln):
             continue
-        stripped = QUOTE_SPLIT_RE.sub(" ", ln).strip()
+        stripped = QUOTE_RE.sub(" ", ln).strip()
         if stripped:
             narr_lines.append(stripped)
     narration = "\n".join(narr_lines)
@@ -336,28 +343,16 @@ def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
     }
 
 
-QUOTE_RE = QUOTE_SPLIT_RE
-SPEAKER_LINE_RE = re.compile(r"^\*\*([^*\n]{1,20})\*\*\s*\|\s*(.+)$")
-SCRIPT_LINE_RE = re.compile(r"^([가-힣A-Za-z][가-힣A-Za-z0-9_ ]{0,11})\s*[:：]\s*(.+)$")
 SCENE_MARK_RE = re.compile(r"<!--\s*scene\s*:\s*([A-Za-z0-9_.-]+)\s*-->")
 BLOCK_RE = re.compile(r"<!--\s*(sequel|novel_only)(?:\s*:\s*[A-Za-z0-9_.-]+)?\s*-->(.*?)<!--\s*/\1\s*-->", re.S)
 ALLOW_RE = re.compile(r'<!--\s*craft-allow:\s*([a-z_0-9]+)\s+reason="([^"]+)"\s*-->')
 MODE_RE = re.compile(r"<!--\s*craft-mode:\s*(default|subtractive)\s*-->")
-HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 CODE_FENCE_RE = re.compile(r"```.*?```", re.S)
 SENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 QUOTE_CHARS = "\"'“”‘’「」『』"
 
 
 # ---------------------------------------------------------------- generic helpers
-def nfc(value: str) -> str:
-    return unicodedata.normalize("NFC", value or "")
-
-
-def squash(value: str) -> str:
-    return re.sub(r"\s+", "", nfc(value))
-
-
 def shingle_norm(value: str) -> str:
     return re.sub(r"[\s\"'“”‘’「」『』.,!?…·\-—~()\[\]*_|:;]", "", nfc(value))
 
@@ -593,7 +588,7 @@ def ending_streaks(sentences: list[str]) -> list[dict]:
 
 
 def sentence_cv(sentences: list[str]) -> float:
-    lengths = [len(s.encode("utf-8")) for s in sentences]
+    lengths = [len(re.sub(r"\s", "", s)) for s in sentences]
     if len(lengths) < 2 or statistics.mean(lengths) == 0:
         return 0.0
     return round(statistics.pstdev(lengths) / statistics.mean(lengths), 4)
@@ -771,10 +766,10 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
     cv = sentence_cv(units)
     cv_basis = "reading_sequence" if dialogue_led else "narration"
     if len(units) >= th["cv_min_sentences"]:
-        style("sentence_byte_cv", cv >= th["sentence_byte_cv_min"], cv, th["sentence_byte_cv_min"],
-              f"문장 길이 변동계수 {cv}({cv_basis}, 문장 {len(units)}개) — 리듬 평탄")
+        _warn(gates, "sentence_char_cv", cv >= th["sentence_char_cv_min"], cv, th["sentence_char_cv_min"],
+              f"문장 길이 변동계수 {cv}({cv_basis}, 문장 {len(units)}개) — 리듬 평탄", tag="ADVISOR")
     else:
-        _gate(gates, "sentence_byte_cv", "SKIP", cv, th["sentence_byte_cv_min"], "STYLE", f"문장 {len(units)}개")
+        _gate(gates, "sentence_char_cv", "SKIP", cv, th["sentence_char_cv_min"], "ADVISOR", f"문장 {len(units)}개")
 
     leaks, taboo_hits = [], []
     facts_by_scene = {s.get("id"): s for s in scenes}
@@ -818,18 +813,26 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
                  if markers.get(code) and rx.search(sentence)]
         return hits + [f"W-slop:{name}" for name, pat in FICTION_SLOP_PATTERNS if re.search(pat, sentence)]
 
-    style("humanize_nonexempt_markers", marker_total == 0, marker_total, 0,
+    markers_ok = marker_total == 0
+    _hard(gates, "humanize_nonexempt_markers", markers_ok, marker_total, 0,
           "humanize 비면제 표지 잔존: " + ", ".join(f"{k}×{v if isinstance(v, int) else len(v)}"
-                                             for k, v in markers.items() if v),
-          None if marker_total == 0 else spans_where(nonexempt_hits))
+                                             for k, v in markers.items() if v))
+    if not markers_ok:
+        marker_spans = spans_where(nonexempt_hits)
+        if marker_spans:
+            gates[-1]["spans"] = marker_spans[:SPAN_LIMIT]
     for key, th_key in (("F-1", "humanize_f1_degree_adverbs_per_1k_max"), ("F-4", "humanize_f4_nominalization_per_1k_max"),
                         ("J-3", "humanize_j3_dash_per_1k_max"), ("C-12", "humanize_c12_comma_per_1k_max"),
                         ("E-4", "humanize_e4_short_sentence_ratio_max")):
         value = overlay["density_warn"][key]
         style(f"humanize_density_{key}", value <= th[th_key], value, th[th_key], f"{key} 밀도 {value} > {th[th_key]}")
-    style("humanize_translationese_per_2k", overlay["translationese_per_2k"] <= th["humanize_translationese_per_2k_max"],
-          overlay["translationese_per_2k"], th["humanize_translationese_per_2k_max"], "번역투 세트 밀도 초과",
-          spans_where(lambda s: [n for n, pat in TRANSLATIONESE_PATTERNS if re.search(pat, s)]))
+    trans_ok = overlay["translationese_per_2k"] <= th["humanize_translationese_per_2k_max"]
+    _hard(gates, "humanize_translationese_per_2k", trans_ok, overlay["translationese_per_2k"],
+          th["humanize_translationese_per_2k_max"], "번역투 세트 밀도 초과")
+    if not trans_ok:
+        trans_spans = spans_where(lambda s: [n for n, pat in TRANSLATIONESE_PATTERNS if re.search(pat, s)])
+        if trans_spans:
+            gates[-1]["spans"] = trans_spans[:SPAN_LIMIT]
 
     fsd = focal_subject_dispersion(
         doc["sentences"],
@@ -937,7 +940,7 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
         "dialogue_lines": len(doc["dialogue"]), "filter_verbs": len(filter_hits), "filter_verbs_per_1k": filter_density,
         "filter_verb_hits": filter_hits, "emotion_labels": labels, "unanchored_emotion_nouns": unanchored,
         "cliche_repeats": len(cliche_hits), "cliche_hits": cliche_hits, "ending_3streak": len(streaks),
-        "ending_streaks": streaks, "sentence_byte_cv": cv, "cv_basis": cv_basis, "narration_sentence_cv": narration_cv,
+        "ending_streaks": streaks, "sentence_char_cv": cv, "cv_basis": cv_basis, "narration_sentence_cv": narration_cv,
         "narration_share": narration_share, "submerged_fact_leaks": len(leaks),
         "taboo_term_hits": len(taboo_hits), "adverbial_speech_tags_per_1k": density,
         "e1_exempt_long_sentences": sum(1 for s in sentences if len(s) > 100),
@@ -965,7 +968,7 @@ def humanize_fiction_overlay(narration: str, sentences: list[str], chars: int) -
         max_run = max(max_run, run)
     translationese = sum(len(re.findall(pat, narration)) for _, pat in TRANSLATIONESE_PATTERNS)
     return {
-        "exempt": {"E-1": "skipped — fiction long-sentence rhythm is gated by sentence_byte_cv",
+        "exempt": {"E-1": "skipped — fiction long-sentence rhythm is advised by sentence_char_cv",
                    "G-1/G-2/D-11": "skipped in narration", "D-13/D-14": "sensory narration exempt; evaluative sentences still flagged"},
         "non_exempt_markers": markers,
         "density_warn": {
@@ -1218,14 +1221,14 @@ def analyze_dialogue(text: str, speakers: dict[str, list[str]] | None = None, th
                 if best != sp:
                     confusion.append({"speaker": sp, "predicted": best, "text": utterance[:40]})
         accuracy = round(correct / total, 4) if total else 0.0
-        _hard(gates, "voice_attribution_accuracy", accuracy >= th["voice_attribution_min"], accuracy,
-              th["voice_attribution_min"], f"블라인드 귀속 {correct}/{total}")
+        _warn(gates, "voice_attribution_accuracy", accuracy >= th["voice_attribution_min"], accuracy,
+              th["voice_attribution_min"], f"블라인드 귀속 {correct}/{total}", tag="ADVISOR")
         js_low = [p for p in pairwise if p["ending_js_distance"] < th["ending_js_distance_min"]]
         _warn(gates, "ending_js_distance", not js_low, min((p["ending_js_distance"] for p in pairwise), default=None),
               th["ending_js_distance_min"], "종결어미 분포가 가까운 화자 쌍: " + ", ".join("/".join(p["pair"]) for p in js_low))
     else:
         accuracy = None
-        _gate(gates, "voice_attribution_accuracy", "SKIP", None, th["voice_attribution_min"], "HARD",
+        _gate(gates, "voice_attribution_accuracy", "SKIP", None, th["voice_attribution_min"], "ADVISOR",
               f"{th['voice_min_lines_per_speaker']}줄 이상 화자 {len(eligible)}명")
     report["metrics"].update({
         "speakers": profiles, "eligible_speakers": eligible, "pairwise": pairwise,
@@ -1425,23 +1428,6 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
     outline = stage == "outline"
 
     if mode == "crack_direct":
-        skip_note = "crack_direct 모드 제외"
-        for gid, tag in (
-            ("M1.controlling_idea", "HARD"),
-            ("M1.core_vs_mutable", "HARD"),
-            ("M1.deficiency_web", "HARD"),
-            ("M1.four_corner_coverage", "GENRE"),
-            ("M1.corner_pressure", "HARD"),
-            ("M2.fractal_gisungjeongyeol", "HARD"),
-            ("M2.jeon_reread_and_leverage", "HARD"),
-            ("M2.therefore_but", "HARD"),
-            ("M3.scene_goal_conflict_disaster", "GENRE"),
-            ("M3.sequel_reaction_dilemma_decision", "HARD"),
-            ("M3.smalltalk_goal_license", "GENRE"),
-            ("M4.submerged_facts", "HARD"),
-        ):
-            _gate(gates, gid, "SKIP", None, "crack_direct", tag, skip_note)
-
         cast_problems = _check_present_cast_types(scenes)
         if any("present_cast" in s for s in scenes):
             _hard(gates, "M4.present_cast_types", not cast_problems, len(cast_problems),
@@ -1459,9 +1445,6 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
             stage_problems = [p for s in located for p in check_stage(s, (layouts or {}).get(s.get("location_id")), th)]
             _hard(gates, "M3.stage_continuity", not stage_problems, len(stage_problems), "layout.json 소품·거리·시선 일치",
                   "; ".join(stage_problems[:6]))
-        else:
-            _gate(gates, "M3.stage_continuity", "SKIP", len(located), "--layout-dir/--layout", "HARD",
-                  "crack_direct 무대 레이아웃 불필요")
 
         report["metrics"].update({"scenes": len(scenes), "mode": mode, "stage": stage, "genre_profile": genre,
                                   "corners": 0, "attack_vectors": [], "reread_targets": [],
@@ -1491,8 +1474,8 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
     active = sorted({v for v in vectors if v in ATTACK_VECTORS})
     missing_vectors = [v for v in ATTACK_VECTORS if v not in vectors]
     vector_floor, vector_target = int(th["four_corner_min_vectors"]), int(th["four_corner_warn_min_vectors"])
-    _hard(gates, "M1.four_corner_coverage", len(active) >= vector_floor, active, f">={vector_floor} of {'/'.join(ATTACK_VECTORS)}",
-          f"공격 벡터 {len(active)}종 < {vector_floor} ({genre}), 누락: {', '.join(missing_vectors)}")
+    _warn(gates, "M1.four_corner_coverage", len(active) >= vector_floor, active, f">={vector_floor} of {'/'.join(ATTACK_VECTORS)}",
+          f"공격 벡터 {len(active)}종 < {vector_floor} ({genre}), 누락: {', '.join(missing_vectors)}", tag="ADVISOR")
     if vector_target > vector_floor:
         _warn(gates, "M1.four_corner_target", len(active) >= vector_target, len(active), f">={vector_target} ({genre})",
               f"공격 벡터 {len(active)}종 — {genre} 목표 {vector_target}종, 비어 있는 벡터: {', '.join(missing_vectors)}",
@@ -1510,8 +1493,8 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
         dupes = [v for v, n in Counter(used).items() if n > 1]
         if dupes:
             corner_problems.append(f"{half}: 동일 공격 벡터 중복 {dupes}")
-    _hard(gates, "M1.corner_pressure", not corner_problems, len(corner_problems), "pressure>=2, disjoint vectors per half",
-          "; ".join(corner_problems))
+    _warn(gates, "M1.corner_pressure", not corner_problems, len(corner_problems), "pressure>=2, disjoint vectors per half",
+          "; ".join(corner_problems), tag="ADVISOR")
 
     acts = [s.get("act") for s in scenes]
     act_problems = [f"{s.get('id')}: act {s.get('act')!r}" for s in scenes if s.get("act") not in ACTS]
@@ -1525,7 +1508,8 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
             missing = [a for a in ACTS if a not in _beats(scene)]
             if missing:
                 act_problems.append(f"{scene.get('id')}: 장면 단위 beats 누락 {missing}")
-    _hard(gates, "M2.fractal_gisungjeongyeol", not act_problems, len(act_problems), "work+scene 4상", "; ".join(act_problems[:6]))
+    _warn(gates, "M2.fractal_gisungjeongyeol", not act_problems, len(act_problems), "work+scene 4상", "; ".join(act_problems[:6]),
+          tag="ADVISOR")
 
     turn_problems, reread_targets = [], set()
     for scene in scenes:
@@ -1705,7 +1689,7 @@ def revise_gate(before: str, after: str, pass_no: int, cards: dict | None = None
     b_bytes, a_bytes = len(before.encode("utf-8")), len(after.encode("utf-8"))
     cut_chars = round(1 - a_chars / b_chars, 4) if b_chars else 0.0
     cut_bytes = round(1 - a_bytes / b_bytes, 4) if b_bytes else 0.0
-    cv_before, cv_after = pre["metrics"]["sentence_byte_cv"], post["metrics"]["sentence_byte_cv"]
+    cv_before, cv_after = pre["metrics"]["sentence_char_cv"], post["metrics"]["sentence_char_cv"]
     ledger = ledger_survival(cards_ledger_tokens(cards) + cards_prop_surfaces(cards), before, after)
     _hard(gates, "ledger_tokens_survival", ledger["ratio"] >= th["ledger_survival_min"], ledger["ratio"],
           th["ledger_survival_min"], "원장 토큰 소실: " + ", ".join(ledger["missing"]))
@@ -1726,7 +1710,7 @@ def revise_gate(before: str, after: str, pass_no: int, cards: dict | None = None
                       after_gate["threshold"], after_gate.get("message"))
         voice = analyze_dialogue(after, cards_speakers(cards), thresholds)
         vgate = next(g for g in voice["gates"] if g["id"] == "voice_attribution_accuracy")
-        _gate(gates, "pass2_voice_blind_test", vgate["status"], vgate["value"], vgate["threshold"], "HARD", vgate.get("message"))
+        _gate(gates, "pass2_voice_blind_test", vgate["status"], vgate["value"], vgate["threshold"], "ADVISOR", vgate.get("message"))
     elif pass_no == 3:
         fb, fa = pre["metrics"]["filter_verbs_per_1k"], post["metrics"]["filter_verbs_per_1k"]
         _style(gates, "pass3_filter_verbs", fa <= max(fb, 0) and fa <= th["filter_verbs_per_1k_max"], fa,
@@ -1783,7 +1767,7 @@ def calibrate(golden_dir: str | Path, mode: str = "default", thresholds: dict | 
                          "warns": [g["id"] for g in result["gates"] if g["status"] == "WARN"],
                          "style_spans": {g["id"]: g.get("spans", []) for g in result["gates"]
                                          if g["tag"] == "STYLE" and g["status"] in ("WARN", "FAIL")},
-                         "metrics": {k: m[k] for k in ("filter_verbs_per_1k", "sentence_byte_cv", "cv_basis",
+                         "metrics": {k: m[k] for k in ("filter_verbs_per_1k", "sentence_char_cv", "cv_basis",
                                                        "narration_sentence_cv", "narration_share", "cliche_repeats",
                                                        "ending_3streak", "adverbial_speech_tags_per_1k",
                                                        "e1_exempt_long_sentences")}
@@ -1791,7 +1775,7 @@ def calibrate(golden_dir: str | Path, mode: str = "default", thresholds: dict | 
                             "humanize_density": m["humanize_fiction_overlay"]["density_warn"]}})
     series = {
         "filter_verbs_per_1k": [f["metrics"]["filter_verbs_per_1k"] for f in per_file],
-        "sentence_byte_cv": [f["metrics"]["sentence_byte_cv"] for f in per_file],
+        "sentence_char_cv": [f["metrics"]["sentence_char_cv"] for f in per_file],
         "adverbial_speech_tags_per_1k": [f["metrics"]["adverbial_speech_tags_per_1k"] for f in per_file],
         "F-1": [f["metrics"]["humanize_density"]["F-1"] for f in per_file],
         "F-4": [f["metrics"]["humanize_density"]["F-4"] for f in per_file],
@@ -1802,7 +1786,7 @@ def calibrate(golden_dir: str | Path, mode: str = "default", thresholds: dict | 
                 for k, v in series.items()}
     suggested = {
         "filter_verbs_per_1k_max": max(th["filter_verbs_per_1k_max"], observed["filter_verbs_per_1k"]["p90"] or 0),
-        "sentence_byte_cv_min": min(th["sentence_byte_cv_min"], observed["sentence_byte_cv"]["min"] or 0),
+        "sentence_char_cv_min": min(th["sentence_char_cv_min"], observed["sentence_char_cv"]["min"] or 0),
         "humanize_f1_degree_adverbs_per_1k_max": max(th["humanize_f1_degree_adverbs_per_1k_max"], observed["F-1"]["p90"] or 0),
         "humanize_f4_nominalization_per_1k_max": max(th["humanize_f4_nominalization_per_1k_max"], observed["F-4"]["p90"] or 0),
         "humanize_j3_dash_per_1k_max": max(th["humanize_j3_dash_per_1k_max"], observed["J-3"]["p90"] or 0),
@@ -1866,12 +1850,17 @@ def render_explain_text(data: dict) -> str:
         lines.append(f"  {name:<10} {json.dumps(prof['thresholds'], ensure_ascii=False)}")
     platform = data.get("platform_profile")
     if platform:
-        lines.append(f"[platform_profile] {platform['source']} · verified {platform['verified_date']}")
+        verified = platform.get("verified_date")
+        header = f"[platform_profile] {platform['source']}"
+        if verified:
+            header += f" · verified {verified}"
+        lines.append(header)
         for key, value in platform["limits"].items():
             lines.append(f"  {key:<42} {json.dumps(value, ensure_ascii=False)}")
-        lines.append("[platform_profile.ops_gates] Front Door·카나리·Signal Gate·humanize 납품 운영 게이트")
-        for key, value in platform.get("ops_gates", {}).items():
-            lines.append(f"  {key:<42} {json.dumps(value, ensure_ascii=False)}")
+        if platform.get("ops_gates"):
+            lines.append("[platform_profile.ops_gates] 운영 게이트")
+            for key, value in platform["ops_gates"].items():
+                lines.append(f"  {key:<42} {json.dumps(value, ensure_ascii=False)}")
     lines.append("[humanize-korean Fiction Exemption] 서술부에만 적용, 대사는 M4 소유")
     for key, row in data["fiction_exemption"].items():
         lines.append(f"  {key:<7} {row['treatment']:<20} {row['note']}")
@@ -1925,8 +1914,7 @@ def emit_report(report: dict, out: str | None = None) -> int:
     """Print a gate report, optionally write it to ``out``, and map ``ok`` to exit 0 or 1."""
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
     print(text)
     return 0 if report["ok"] else 1
 

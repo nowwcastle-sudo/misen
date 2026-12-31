@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import json
 import os
-from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
+
+from misen import core_io
 
 FONT_FILE_PREFERENCE = (
     "NotoSansCJKkr-Bold.otf", "NotoSansCJK-Bold.ttc", "NotoSansKR-Bold.ttf", "NotoSansKR-Bold.otf",
@@ -123,15 +123,6 @@ def _load_rig():
     from misen.rig import load_rig
 
     return load_rig()
-
-
-def _write_atomic(path: Path, data: bytes) -> None:
-    temp = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
-    try:
-        temp.write_bytes(data)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def font_search_dirs() -> list[Path]:
@@ -263,17 +254,16 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
     size = (int(size[0]), int(size[1]))
     if size[0] * 3 != size[1] * 2:
         raise ValueError("포스터 크기는 2:3이어야 합니다.")
-    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS)
-    gradient = Image.new("RGBA", size)
-    gdraw = ImageDraw.Draw(gradient)
+    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS) if rgb.size != size else rgb.copy()
     start_y = max(0, min(size[1] - 1, round(size[1] * float(style.get("gradient_start_ratio", 0.5)))))
     span = max(1, size[1] - start_y)
     gr, gg, gb = (int(c) for c in style.get("gradient_rgb", [10, 11, 34]))
     galpha = int(style.get("gradient_alpha", 225))
-    for y in range(start_y, size[1]):
-        ratio = (y - start_y) / span
-        gdraw.line((0, y, size[0], y), fill=(gr, gg, gb, round(galpha * ratio)))
-    background = Image.alpha_composite(background.convert("RGBA"), gradient).convert("RGB")
+    alpha_col = bytes(round(galpha * (y / span)) for y in range(span))
+    alpha_strip = Image.frombytes("L", (1, span), alpha_col).resize((size[0], span), Image.Resampling.BILINEAR)
+    overlay = Image.new("RGB", (size[0], span), (gr, gg, gb))
+    bottom = background.crop((0, start_y, size[0], size[1]))
+    background.paste(Image.composite(overlay, bottom, alpha_strip), (0, start_y))
     draw = ImageDraw.Draw(background)
     chosen_font = Path(font_path) if font_path else resolve_font(effective_role)
     needs_cjk = any(ord(ch) > 127 for ch in title) or (badge and any(ord(ch) > 127 for ch in badge))
@@ -344,11 +334,10 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
                 "무손실 VP8L WebP 인코딩이 용량 한도를 초과했습니다. "
                 "--allow-lossy 없이 손실 WebP로 저장할 수 없습니다."
             )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(out_path, data)
+        core_io.atomic_write_bytes(out_path, data)
         receipt["webp"] = webp
     else:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         background.save(out_path, format="PNG")
-    receipt["out_sha256"] = sha256(out_path.read_bytes()).hexdigest()
+    receipt["out_sha256"] = core_io.sha256_file(out_path)
     return receipt

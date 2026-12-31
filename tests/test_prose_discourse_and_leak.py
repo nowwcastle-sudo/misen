@@ -127,13 +127,48 @@ class AntithesisAndDriftUnificationTests(MisenTestCase):
         self.assertEqual(len(doc["dialogue"]), 2)
         self.assertEqual(len(doc["sentences"]), 1)
 
-    def test_fiction_exemption_notes_match_style_tags(self) -> None:
-        self.assertEqual(pl.THRESHOLD_TAGS["sentence_byte_cv_min"], "STYLE")
+    def test_fiction_exemption_notes_match_advisor_and_style_tags(self) -> None:
+        self.assertEqual(pl.THRESHOLD_TAGS["sentence_char_cv_min"], "ADVISOR")
+        self.assertEqual(pl.THRESHOLD_TAGS["voice_attribution_min"], "ADVISOR")
+        self.assertEqual(pl.THRESHOLD_TAGS["corner_pressure_scenes_min"], "ADVISOR")
         self.assertEqual(pl.THRESHOLD_TAGS["ending_3streak_max"], "STYLE")
-        self.assertIn("STYLE", pl.FICTION_EXEMPTION_NOTES["E-1"])
+        self.assertIn("ADVISOR", pl.FICTION_EXEMPTION_NOTES["E-1"])
         self.assertIn("STYLE", pl.FICTION_EXEMPTION_NOTES["E-2"])
         self.assertNotIn("HARD", pl.FICTION_EXEMPTION_NOTES["E-1"])
         self.assertNotIn("HARD", pl.FICTION_EXEMPTION_NOTES["E-2"])
+
+    def test_advisor_warnings_remain_non_blocking_under_strict_style_while_ai_slop_hard_gates(self) -> None:
+        flat_prose = (
+            "복도 끝 형광등이 깜박이며 바닥을 비췄다.\n"
+            "사무실 문틈으로 찬 바람이 조용한 복도로 스며들었다.\n"
+            "책상 위 시계 초침이 똑같은 간격으로 울렸다.\n"
+            "창틀에 고인 빗물이 유리창을 느리게 훑어 내렸다.\n"
+            "계단 모서리 앞에서 젖은 발자국이 그대로 멈췄다.\n"
+            "누군가 남긴 서류 봉투가 서랍 옆에 놓여 남았다.\n"
+        )
+        rep = pl.analyze_prose(flat_prose, label="advisor_only", strict_style=True)
+        cv_row = gate_row(rep, "sentence_char_cv")
+        self.assertEqual((cv_row["status"], cv_row["tag"]), ("WARN", "ADVISOR"))
+        self.assertTrue(rep["ok"], "ADVISOR warnings must not block even with --strict-style")
+
+        slop_text = "복잡한 감정이 밀려왔다. 공기가 얼어붙었다.\n"
+        slop_rep = pl.analyze_prose(slop_text, label="slop_strict", strict_style=True)
+        self.assertFalse(slop_rep["ok"])
+        self.assertEqual(gate_row(slop_rep, "humanize_nonexempt_markers")["status"], "FAIL")
+
+        cards = {
+            "scenes": [
+                {
+                    "id": "S01",
+                    "submerged_facts": [{"fact": "비밀 거래", "forbidden_surface_phrases": ["비밀 거래"]}],
+                    "dialogue": {"taboo_terms": ["금기"]},
+                }
+            ]
+        }
+        leak_rep = pl.analyze_prose('민수: "비밀 거래 이야기는 금기야."', cards=cards, label="leak")
+        self.assertFalse(leak_rep["ok"])
+        self.assertEqual(gate_row(leak_rep, "submerged_fact_leaks")["status"], "FAIL")
+        self.assertEqual(gate_row(leak_rep, "taboo_term_hits")["status"], "FAIL")
 
     def test_thriller_genre_keys_match_genres_json_exactly(self) -> None:
         genres = pl.load_genre_profiles()
@@ -229,7 +264,7 @@ class PresentCastDialogueLeakTests(MisenTestCase):
 
 
 class CrackDirectCardsTests(MisenTestCase):
-    def test_crack_direct_skips_novel_only_floors_and_checks_cast_and_interlock(self) -> None:
+    def test_crack_direct_evaluates_cast_and_interlock_without_novel_gates(self) -> None:
         cards = {
             "schema": "scene_cards/1",
             "mode": "crack_direct",
@@ -249,15 +284,8 @@ class CrackDirectCardsTests(MisenTestCase):
         }
         report = pl.lint_cards(cards)
         self.assertTrue(report["ok"], report["s1_issues"])
-        for skipped_id in (
-            "M1.controlling_idea",
-            "M1.four_corner_coverage",
-            "M2.fractal_gisungjeongyeol",
-            "M2.jeon_reread_and_leverage",
-            "M3.sequel_reaction_dilemma_decision",
-            "M3.stage_continuity",
-        ):
-            self.assertEqual(gate_row(report, skipped_id)["status"], "SKIP", skipped_id)
+        ids = {g["id"] for g in report["gates"]}
+        self.assertEqual(ids, {"M4.present_cast_types", "M2.interlocking_order"})
         self.assertEqual(gate_row(report, "M4.present_cast_types")["status"], "PASS")
         self.assertEqual(gate_row(report, "M2.interlocking_order")["status"], "PASS")
 
@@ -292,6 +320,43 @@ class KoreanDrivePathLeakGateTests(MisenTestCase):
         self.assertEqual(list(lg.text_findings(placeholder, denylist)), [])
         self.assertEqual(list(lg.text_findings(placeholder_env, denylist)), [])
         self.assertEqual(list(lg.text_findings("https://example.com/a/b", denylist)), [])
+
+
+class SlopAndTranslationeseHardGateTests(MisenTestCase):
+    def test_analyze_prose_hard_fails_ai_slop_and_translationese_without_strict_style(self) -> None:
+        slop_text = (
+            "복잡한 감정이 밀려왔다. 공기가 얼어붙었다. 눈동자가 미세하게 흔들렸다.\n"
+            "문이 열리자 복도 끝의 그림자가 천천히 사라져 갔다.\n"
+        )
+        slop_report = pl.analyze_prose(slop_text, label="ai_slop")
+        self.assertFalse(slop_report["ok"], slop_report["gates"])
+        slop_gate = gate_row(slop_report, "humanize_nonexempt_markers")
+        self.assertEqual((slop_gate["status"], slop_gate["tag"]), ("FAIL", "HARD"))
+
+        slop_path = self.tmp / "slop.md"
+        slop_path.write_text(slop_text, encoding="utf-8")
+        cli_code, cli_report = self.run_cli_json("prose", "prose", str(slop_path))
+        self.assertEqual(cli_code, 1)
+        self.assertFalse(cli_report["ok"])
+
+        trans_text = (
+            "규정에 의해 출입이 통제되었고 보고서를 통해 문제가 확인되었다.\n"
+            "현장에 대한 조사는 어둠의 그림자의 끝자락 아래에서 이어졌다.\n"
+        )
+        trans_report = pl.analyze_prose(trans_text, label="translationese")
+        self.assertFalse(trans_report["ok"], trans_report["gates"])
+        trans_gate = gate_row(trans_report, "humanize_translationese_per_2k")
+        self.assertEqual((trans_gate["status"], trans_gate["tag"]), ("FAIL", "HARD"))
+
+        e1_long = (
+            "겨울 오후의 부두는 비어 있었고 물때가 빠진 갯벌 위로 녹슨 사슬이 길게 누워 있었는데, "
+            "그 끝에 매달린 부표 하나가 바람이 불 때마다 마른 소리를 내며 제 그림자를 갯벌에 천천히 긁고 지나갔다.\n"
+            "노인은 사슬을 밟지 않으려고 돌아서 걸었다.\n"
+            "찻집 문이 열리자 김이 한 줄 풀려 나왔다. 아무도 인사하지 않았다.\n"
+        )
+        e1_report = pl.analyze_prose(e1_long, label="e1_long")
+        self.assertTrue(e1_report["ok"], e1_report["s1_issues"])
+        self.assertGreaterEqual(e1_report["metrics"]["e1_exempt_long_sentences"], 1)
 
 
 if __name__ == "__main__":

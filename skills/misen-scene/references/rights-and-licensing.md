@@ -20,7 +20,7 @@ Manifest sketch for `--asset-manifest`:
 
 ```json
 {"assets": [
-  {"name": "lamp.glb", "license": "CC0", "provenance": "TRELLIS.2", "sha256": "<64 hex>"},
+  {"name": "lamp.glb", "license": "CC0", "provenance": "cc0_mesh", "sha256": "<64 hex>"},
   {"name": "title_font.otf", "license": "OFL-1.1", "commercial_ok": true},
   {"name": "local_merge.safetensors"},
   {"name": "style.safetensors", "allowCommercialUse": ["RentCivit"]}
@@ -36,7 +36,7 @@ Under the Ring 0 default the third entry blocks as unrecorded and the fourth as 
 - "Explicitly non-commercial" means `commercial_use: false`, `explicit_non_commercial: true`, `output_commercial_allowed: false`, a `.civitai.info` whose `allowCommercialUse` lacks Image, or a licence string with NC, non-commercial or personal-use. Anything else without a record is `unrecorded`.
 - Tracks (SKILL.md Terms) decide handling: Track A may build a showcase; Track B never does and nothing of it leaves the machine. Tracks group into families (story-chat versus external serial); a relaxation granted for one family never extends to another.
 - Fonts used for lettering follow the same policy (`references/typesetting-and-delivery.md`).
-- Need a mesh: TRELLIS.2 (MIT) or CC0 assets.
+- Need a mesh: MIT or CC0 assets.
 
 ## NEVER
 

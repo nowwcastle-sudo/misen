@@ -5,7 +5,9 @@
   "template_ids": [
     "ANIMA_BASE"
   ],
-  "registry_template_keys": [],
+  "registry_template_keys": [
+    "ANIMA_BASE_Clean"
+  ],
   "backend": "anima",
   "base_checkpoint": "anima-base.safetensors",
   "style_loras": [],
@@ -109,5 +111,100 @@
     "license_notes": "Two axes: the weights are non-commercial, generated images may be used commercially. Selling or hosting the weights for paid access needs a separate licence, so redistribution is recorded as not allowed. No style LoRA is attached.",
     "upstream_base_license": "CircleStone Labs Non-Commercial License; the model card states the restriction applies only to the model, not to outputs.",
     "evidence_source": "https://huggingface.co/circlestone-labs/Anima model card"
+  },
+  "pipelines": {
+    "default": {
+      "source": "ring0_standalone",
+      "template_ids": [
+        "ANIMA_BASE"
+      ],
+      "style_ref_mode": "none",
+      "upscale_model": "4x-UltraSharp.safetensors",
+      "quality_tags": "masterpiece, best quality",
+      "safety_tag": "safe",
+      "wear_guard": "opaque lined garment",
+      "negative_solo": "worst quality, low quality, score_1, score_2, score_3, watermark, signature, text, extra fingers, fused fingers, missing fingers, extra hands, blurry, jpeg artifacts",
+      "negative_multi": "worst quality, low quality, score_1, score_2, score_3, clone face, watermark, signature, text, extra fingers, fused fingers, missing fingers, extra hands, blurry, jpeg artifacts",
+      "sizes": {
+        "3:2": [
+          [1216, 832],
+          [1824, 1216],
+          [2208, 1472]
+        ],
+        "2:3": [
+          [832, 1216],
+          [1216, 1824],
+          [1472, 2208]
+        ],
+        "16:9": [
+          [1344, 768],
+          [2016, 1152],
+          [2688, 1536]
+        ],
+        "1:1": [
+          [1024, 1024],
+          [1536, 1536],
+          [2048, 2048]
+        ]
+      },
+      "modes": {
+        "solo": {
+          "stage1": {
+            "unet": "pure",
+            "steps": 30,
+            "cfg": 4.0,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          },
+          "stage2": {
+            "unet": "pure",
+            "seed_offset": 1,
+            "steps": 30,
+            "cfg": 4.0,
+            "denoise": 0.38,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          }
+        },
+        "duo": {
+          "region_mode": "set_area",
+          "region_strength": 0.82,
+          "stage1": {
+            "unet": "pure",
+            "steps": 30,
+            "cfg": 4.0,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          },
+          "stage2": {
+            "unet": "pure",
+            "seed_offset": 1,
+            "steps": 30,
+            "cfg": 4.0,
+            "denoise": 0.38,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          }
+        },
+        "empty": {
+          "stage1": {
+            "unet": "pure",
+            "steps": 30,
+            "cfg": 4.0,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          },
+          "stage2": {
+            "unet": "pure",
+            "seed_offset": 1,
+            "steps": 30,
+            "cfg": 4.0,
+            "denoise": 0.38,
+            "sampler_name": "er_sde",
+            "scheduler": "simple"
+          }
+        }
+      }
+    }
   }
 }

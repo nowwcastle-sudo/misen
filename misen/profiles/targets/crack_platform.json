@@ -1,7 +1,6 @@
 {
   "schema_version": "platform_profile/1",
   "profile_id": "crack_wrtn_ai",
-  "verified_date": "2026-12-14",
   "prompt_max_utf16": 5000,
   "starting_sets_max": 5,
   "starting_name_max_utf16": 25,
@@ -23,10 +22,6 @@
   "mobile_right_ui_mask_ratio": 0.17,
   "nlm_query_max_chars": 3000,
   "nlm_verify_span_max_chars": 1800,
-  "model_profiles": {
-    "gemini_3_1_pro": {"cracker_cost": 145, "tier": "paid_deep"},
-    "solar_pro_3": {"cracker_cost": 0, "tier": "free_entry"}
-  },
   "spec_house_limits": {
     "custom_template_chars": 5000,
     "min_headroom_ratio": 0.15,
@@ -51,46 +46,9 @@
       "observed_popular_median_chars": 10,
       "allowed_punctuation": ":·-()?!,~'"
     },
-    "commercial_archetypes": {
-      "target_desire": {"first_payoff_max_turns": 3, "min_session_turns": 80},
-      "dopamine_snack": {"first_payoff_max_turns": 1, "min_session_turns": 15},
-      "snack_entry_target_core": {"zero_invented_proper_nouns": true, "first_payoff_max_turns": 3, "min_session_turns": 80}
-    },
     "hook_tournament": {
       "candidate_pool_min": 30,
       "abstract_title_stems": ["야간", "심야", "여명", "잔향", "기억의", "비밀의", "운명의", "영원의", "심연의"]
-    },
-    "front_door_tags": {
-      "emotion_relation_min": 2,
-      "official_collection_min": 1
-    },
-    "canary": {
-      "smoke_turns": {"low_cost": 15, "recommended": 15, "fable": 5},
-      "deep_turns": {"recommended": 25, "other_family": 25, "free_play": 10},
-      "ab_ultimatum_rate_max": 0.15,
-      "control_min_turns": 10,
-      "mobile_check_width_px": 360,
-      "first_event_understood_within_s": 30
-    },
-    "signal_gate": {
-      "window_hours": [48, 72],
-      "publish_time_kst": "00:05",
-      "initial_exposure_window_hours": 24,
-      "min_release_gap_days": 7,
-      "early_check_day": 2,
-      "early_min_net_new_users": 15,
-      "scale_check_day": 7,
-      "scale_min_net_new_users": 30,
-      "scale_min_turns_per_user": 20,
-      "hold_min_net_new_users": 8,
-      "opening_fix_below_turns_per_user": 10,
-      "max_corrections": 1,
-      "update_batches_per_week_max": 1
-    },
-    "humanize_delivery": {
-      "grade_min": "A",
-      "s1_max": 0,
-      "change_rate_max": 0.30
     }
   }
 }

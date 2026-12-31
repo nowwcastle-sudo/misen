@@ -23,10 +23,11 @@ Reverse direction (play log to novel): keep NPC lines that pass the dialogue gat
 
 `crack_package.json` (schema `crack_package/1`): copy the shape from the `crack_package` block of `misen/profiles/examples/two_scene_dual_example.json` beside `plugin.json`. `front_door` is needed only when a work spec will be exported. Flags: `crack <command> --help`.
 
-```
+```text
 crack compile-check --cards scene_cards.json --crack crack_package.json --novel manuscript.md
 crack export-work-spec --cards scene_cards.json --crack crack_package.json --novel manuscript.md --layout-dir stage --out work_spec.json
 crack preflight --spec work_spec.json --strict-prose
+crack simulate --spec work_spec.json --turns 8
 novel compile --cards scene_cards.json --project . --out book.md
 ```
 
@@ -34,7 +35,8 @@ novel compile --cards scene_cards.json --project . --out book.md
 - `--layout-dir` makes stage continuity HARD in the export.
 - `export-work-spec` re-runs the locked card gate and I1 to I8 and writes only when both pass (`export.cards_locked`, `export.compile_check` failures write nothing); `export.preflight_strict_prose` or `export.front_door_fields` failures write the file and exit 1. To change `work_spec.json`, change `crack_package.json` and export again.
 - The package check and the spec check each see things the other cannot: a keyword-book key that is a substring of an image category passes `compile-check` and fails the spec check.
-- `novel compile --project` reads only approved prose objects; `--scenes-dir` or `--manuscript` reads drafts (preview only).
+- `crack simulate` runs a 5-10 turn offline multi-turn simulation over `work_spec.json` (supports `--driver deterministic` or a custom JSON script) to diagnose ghostwriting, turn loops, keyword-book/cut trigger firing, and stat/ending reachability.
+- `novel compile --project` reads only approved prose objects from `state.json`; `--scenes-dir` or `--manuscript` reads drafts (preview only).
 
 ## Invariants I1 to I8
 
@@ -63,4 +65,4 @@ Slots are planned in three blocks, ratios come from the manifest `visual_matrix_
 Volume comes from state change (action, prop, distance, camera), never from emotion variants of one picture: near-identical images read as one picture within ten turns and users leave.
 Each slot ties to a card `location_id`, `props_used` and `disaster`; backgrounds come from the same stage layout. Do not add outfits or situations the story has no room for.
 Trigger vocabulary has category, situation and combined limits; categories and situations are at least two characters without spaces or underscores. Substring overlap between keyword-book keys and image names makes one keyword pull an unrelated image.
-I3 proves document consistency, not server behavior; the live trigger probe is launch step 5 (`launch-ops.md`).
+I3 proves document consistency, and `crack simulate` + `trigger-probes` catch activation/trigger issues before registering.

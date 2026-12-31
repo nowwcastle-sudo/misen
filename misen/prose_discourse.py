@@ -15,8 +15,16 @@ from __future__ import annotations
 from collections import Counter
 import re
 import statistics
-import unicodedata
 from typing import Any, Callable, Iterable
+
+from misen.core_io import (
+    HTML_COMMENT_RE,
+    QUOTE_RE,
+    SCRIPT_LINE_RE,
+    SPEAKER_LINE_RE,
+    nfc,
+    squash,
+)
 
 # Somatic nouns exempt from focal-subject dispersion (body-part anchoring is normal single-POV craft).
 SOMATIC_SUBJECT_NOUNS: frozenset[str] = frozenset({
@@ -66,19 +74,6 @@ FLASHBACK_BLOCK_RE = re.compile(
 )
 FLASHBACK_LINE_RE = re.compile(r"\[(?:회상|flashback)\]", re.I)
 
-_QUOTE_RE = re.compile(r'["“‘「『][^"”’」』\n]{1,300}["”’」』]')
-_SPEAKER_LINE_RE = re.compile(r"^\*\*([^*\n]{1,20})\*\*\s*\|\s*(.+)$")
-_SCRIPT_LINE_RE = re.compile(r"^([가-힣A-Za-z][가-힣A-Za-z0-9_ ]{0,11})\s*[:：]\s*(.+)$")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
-
-
-def _nfc(value: str) -> str:
-    return unicodedata.normalize("NFC", value or "")
-
-
-def _squash(value: str) -> str:
-    return re.sub(r"\s+", "", _nfc(value)).casefold()
-
 
 def _as_list(value: Any) -> list[Any]:
     if value is None:
@@ -107,10 +102,10 @@ def collect_declared_props(cards: dict | None = None, extra_props: Iterable[str]
                     raw.append(prop)
     tokens: set[str] = set()
     for item in raw:
-        norm = _nfc(item).strip()
+        norm = nfc(item).strip()
         if not norm:
             continue
-        squashed = _squash(norm)
+        squashed = squash(norm).casefold()
         if squashed:
             tokens.add(squashed)
         for part in re.split(r"[\s_\-]+", norm):
@@ -130,8 +125,8 @@ def _is_somatic_stem(stem: str) -> bool:
 def _is_prop_stem(stem: str, phrase: str, prop_tokens: set[str]) -> bool:
     if not prop_tokens:
         return False
-    stem_cf = _squash(stem)
-    phrase_cf = _squash(phrase)
+    stem_cf = squash(stem).casefold()
+    phrase_cf = squash(phrase).casefold()
     if stem_cf in prop_tokens or phrase_cf in prop_tokens:
         return True
     return any(len(tok) >= 2 and (stem_cf == tok or phrase_cf.endswith(tok)) for tok in prop_tokens)
@@ -139,7 +134,7 @@ def _is_prop_stem(stem: str, phrase: str, prop_tokens: set[str]) -> bool:
 
 def _extract_subject_slot(sentence: str) -> tuple[str, str, str] | None:
     """Return ``(stem, particle, raw_prefix_phrase)`` or None when the sentence is pro-drop / non-subject."""
-    text = _nfc(sentence).strip()
+    text = nfc(sentence).strip()
     text = LEADING_CONNECTOR_RE.sub("", text).strip()
     if not text:
         return None
@@ -305,14 +300,14 @@ def focal_subject_dispersion(
 def _narration_paragraph_text(lines: list[str]) -> str:
     kept: list[str] = []
     for raw in lines:
-        ln = _HTML_COMMENT_RE.sub("", _nfc(raw)).strip()
+        ln = HTML_COMMENT_RE.sub("", nfc(raw)).strip()
         if not ln or ln.startswith(("#", "|", ">", "---", "***", "===")):
             continue
-        if _SPEAKER_LINE_RE.match(ln):
+        if SPEAKER_LINE_RE.match(ln):
             continue
-        if not _QUOTE_RE.match(ln) and _SCRIPT_LINE_RE.match(ln):
+        if not QUOTE_RE.match(ln) and SCRIPT_LINE_RE.match(ln):
             continue
-        stripped = _QUOTE_RE.sub(" ", ln).strip()
+        stripped = QUOTE_RE.sub(" ", ln).strip()
         if re.search(r"[가-힣A-Za-z0-9]", stripped):
             kept.append(stripped)
     return " ".join(kept).strip()
@@ -435,7 +430,7 @@ def _split_scene_segments(text: str, scene_mark_re: re.Pattern[str]) -> list[tup
     current_scene: str | None = None
     buf: list[str] = []
     has_markers = False
-    for line in _nfc(text).splitlines():
+    for line in nfc(text).splitlines():
         marks = scene_mark_re.findall(line)
         if marks:
             has_markers = True
@@ -447,7 +442,7 @@ def _split_scene_segments(text: str, scene_mark_re: re.Pattern[str]) -> list[tup
     if buf:
         segments.append((current_scene, "\n".join(buf)))
     if not has_markers:
-        return [(None, _nfc(text))]
+        return [(None, nfc(text))]
     return segments
 
 
@@ -456,12 +451,12 @@ def _build_alias_lookup(cards: dict | None, scene: dict | None = None) -> tuple[
     speakers: dict[str, list[str]] = {}
 
     def add_entry(canonical: str, aliases: Iterable[str] = ()) -> None:
-        canon = _nfc(canonical).strip()
+        canon = nfc(canonical).strip()
         if not canon:
             return
         bucket = speakers.setdefault(canon, [canon])
         for alias in aliases:
-            a = _nfc(str(alias)).strip()
+            a = nfc(str(alias)).strip()
             if a and a not in bucket:
                 bucket.append(a)
 
@@ -496,9 +491,9 @@ def _build_alias_lookup(cards: dict | None, scene: dict | None = None) -> tuple[
 
     alias_to_canon: dict[str, str] = {}
     for canon, aliases in speakers.items():
-        alias_to_canon[_squash(canon)] = canon
+        alias_to_canon[squash(canon).casefold()] = canon
         for alias in aliases:
-            alias_to_canon[_squash(alias)] = canon
+            alias_to_canon[squash(alias).casefold()] = canon
     return speakers, alias_to_canon
 
 
@@ -572,21 +567,21 @@ def present_cast_dialogue_leak(
         for member in scene.get("present_cast", []):
             if not isinstance(member, str) or not member.strip():
                 continue
-            key = _squash(member)
+            key = squash(member).casefold()
             allowed.add(key)
             canon = alias_to_canon.get(key)
             if canon:
-                allowed.add(_squash(canon))
+                allowed.add(squash(canon).casefold())
 
         clean_seg = _strip_flashbacks(seg_text)
         utterances = extract_utterances_fn(clean_seg, speakers)
         for utt in utterances:
-            speaker = _nfc(str(utt.get("speaker", ""))).strip()
+            speaker = nfc(str(utt.get("speaker", ""))).strip()
             if not speaker or speaker == "_unlisted":
                 continue
-            spk_key = _squash(speaker)
+            spk_key = squash(speaker).casefold()
             canon = alias_to_canon.get(spk_key, speaker)
-            canon_key = _squash(canon)
+            canon_key = squash(canon).casefold()
             if spk_key not in allowed and canon_key not in allowed:
                 leaks.append({
                     "scene": seg_scene,

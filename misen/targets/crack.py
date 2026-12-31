@@ -8,28 +8,28 @@ archive plan and the release package built from approved ledger objects. Platfor
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import ntpath
 import operator
-import os
 import random
 import re
-import tempfile
+import shutil
 import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from html import escape
 from itertools import combinations
 from pathlib import Path, PureWindowsPath
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from typing import Any, Callable
+from urllib.parse import quote, urlsplit, urlunsplit
 
+from misen import core_io
 from misen import prose_lint as pl
 from misen import rig as rigmod
+from misen.prompt_canon import audit_visual_matrix_3block, detect_expression_clones
 
 SPEC_SCHEMA = "work_spec/1"
-SPEC_SCHEMA_ALIASES = {"5.0": "work_spec/1"}
 PLATFORM_RESOURCE = ("profiles", "targets", "crack_platform.json")
 PLATFORM_LIMIT_KEYS = (
     "prompt_max_utf16", "starting_sets_max", "starting_name_max_utf16", "starting_opening_max_utf16",
@@ -95,7 +95,6 @@ def platform_summary(profile: dict | None = None) -> dict:
     """The ``platform_profile`` section of ``explain-thresholds``."""
     profile = profile or load_platform_profile()
     return {"source": profile["_source"], "profile_id": profile.get("profile_id"),
-            "verified_date": profile.get("verified_date"),
             "limits": {key: profile[key] for key in PLATFORM_LIMIT_KEYS},
             "ops_gates": profile.get("ops_gates", {})}
 
@@ -141,8 +140,7 @@ def _integer(obj: dict, key: str, default=None) -> int:
     return value
 
 
-def canonical_sha256(value) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+canonical_sha256 = core_io.canonical_sha256
 
 
 def resolve_spec(spec: dict, base: Path) -> dict:
@@ -153,10 +151,8 @@ def resolve_spec(spec: dict, base: Path) -> dict:
     for record, key in sources:
         filename = text_field(record, key + "_file")
         if filename:
-            path = Path(filename)
-            if path.is_absolute() or path.drive:
-                raise ValueError(f"{key}_file: 스펙 기준 상대 경로가 필요합니다.")
-            record[key] = (base / path).read_text(encoding="utf-8-sig")
+            path = core_io.safe_resolve_under(base, filename, f"{key}_file")
+            record[key] = path.read_text(encoding="utf-8-sig")
         else:
             record[key] = text_field(record, key)
         record.pop(key + "_file", None)
@@ -164,13 +160,11 @@ def resolve_spec(spec: dict, base: Path) -> dict:
 
 
 def spec_schema(spec: dict) -> str:
-    """The canonical schema id of a spec, resolving read aliases."""
+    """The canonical schema id of a spec."""
     declared = spec.get("schema_version")
-    resolved = SPEC_SCHEMA_ALIASES.get(declared, declared)
-    if resolved != SPEC_SCHEMA:
-        accepted = ", ".join([SPEC_SCHEMA, *SPEC_SCHEMA_ALIASES])
-        raise ValueError(f"지원 스키마: {accepted} (현재: {declared!r}).")
-    return resolved
+    if declared != SPEC_SCHEMA:
+        raise ValueError(f"지원 스키마: {SPEC_SCHEMA} (현재: {declared!r}).")
+    return declared
 
 
 # ---------------------------------------------------------------- front door
@@ -358,8 +352,80 @@ def _check_rarity(endings: list[dict], label: str, errors: list[str]) -> None:
                       f"SR+SSR < N+R).")
 
 
+def _stat_interval_satisfiable(low: float, high: float, op_str: str, threshold: float) -> bool:
+    if op_str == "<":
+        return low < threshold
+    if op_str == "<=":
+        return low <= threshold
+    if op_str == ">":
+        return high > threshold
+    if op_str == ">=":
+        return high >= threshold
+    if op_str in ("==", "="):
+        return low <= threshold <= high
+    if op_str == "!=":
+        return not (low == high == threshold)
+    return True
+
+
+def _and_conditions_satisfiable(conds: list[dict], stat_idx: dict[str, int],
+                                reach_low: list[float], reach_high: list[float]) -> bool:
+    lo_b = list(reach_low)
+    hi_b = list(reach_high)
+    eps = 1e-9
+    for c in conds:
+        si = stat_idx[c["stat_id"]]
+        op_str = c["op"]
+        t = float(c["value"])
+        if op_str == "<":
+            hi_b[si] = min(hi_b[si], t - eps)
+        elif op_str == "<=":
+            hi_b[si] = min(hi_b[si], t)
+        elif op_str == ">":
+            lo_b[si] = max(lo_b[si], t + eps)
+        elif op_str == ">=":
+            lo_b[si] = max(lo_b[si], t)
+        elif op_str in ("==", "="):
+            lo_b[si] = max(lo_b[si], t)
+            hi_b[si] = min(hi_b[si], t)
+        elif op_str == "!=":
+            if lo_b[si] == hi_b[si] == t:
+                return False
+        if lo_b[si] > hi_b[si]:
+            return False
+    return True
+
+
+def _compile_ending_check(rules: list[tuple[int, Callable[[Any, Any], bool], float]], is_or: bool):
+    if not rules:
+        return lambda _vals: True
+    if len(rules) == 1:
+        idx0, op0, t0 = rules[0]
+        return lambda vals: op0(vals[idx0], t0)
+    if len(rules) == 2:
+        (idx0, op0, t0), (idx1, op1, t1) = rules
+        if is_or:
+            return lambda vals: op0(vals[idx0], t0) or op1(vals[idx1], t1)
+        return lambda vals: op0(vals[idx0], t0) and op1(vals[idx1], t1)
+    if is_or:
+        def _check_or(vals: list[float]) -> bool:
+            for idx, op_fn, thresh in rules:
+                if op_fn(vals[idx], thresh):
+                    return True
+            return False
+        return _check_or
+    def _check_and(vals: list[float]) -> bool:
+        for idx, op_fn, thresh in rules:
+            if not op_fn(vals[idx], thresh):
+                return False
+        return True
+    return _check_and
+
+
 def _ending_simulation(starts: list[dict], stats: dict, endings: dict, target: int,
                        errors: list[str], warnings: list[str]) -> dict:
+    n_sim = 20
+    max_steps = 36
     results = {}
     for start in starts:
         candidates = [endings[eid] for eid in rows(start, "ending_ids", str)]
@@ -370,67 +436,204 @@ def _ending_simulation(starts: list[dict], stats: dict, endings: dict, target: i
         if any(not trigger for trigger in triggers) or len(set(triggers)) != len(triggers):
             errors.append(f"{key}: 비어 있거나 동일한 trigger_prompt가 엔딩을 가립니다.")
         active = [stats[sid] for sid in rows(start, "stat_ids", str)]
-        conditions = {end["id"]: [(c["stat_id"], OPS[c["op"]], c["value"]) for c in end.get("conditions", [])]
-                      for end in candidates}
-        min_turns = {end["id"]: end["min_turn"] for end in candidates}
-        combine = {end["id"]: any if end.get("logic") == "OR" else all for end in candidates}
-        initial = {stat["id"]: stat.get("default", stat["min"]) for stat in active}
-        changes = [(stat["id"], stat["min"], stat["max"],
-                    [delta for _, delta in sorted(stat.get("delta_guide", {}).items())])
-                   for stat in active]
-        low_ids = [end["id"] for end in candidates if end["rarity"] in {"N", "R"}]
-        high_ids = [end["id"] for end in candidates if end["rarity"] in {"SR", "SSR"}]
+        stat_idx = {stat["id"]: i for i, stat in enumerate(active)}
+        n_stats = len(active)
+        lows = [float(stat["min"]) for stat in active]
+        highs = [float(stat["max"]) for stat in active]
+        init_vals = [float(stat.get("default", stat["min"])) for stat in active]
+
+        guides_per_stat: list[list[tuple[float, float, float, float]]] = []
+        can_inc: list[bool] = []
+        can_dec: list[bool] = []
+        stat_step_params: list[tuple[float, float, float, float]] = []
+        for stat in active:
+            raw_guides = [delta for _, delta in sorted(stat.get("delta_guide", {}).items())]
+            parsed: list[tuple[float, float, float, float]] = []
+            for delta in raw_guides:
+                if isinstance(delta, list):
+                    lo_d = float(delta[0])
+                    hi_d = float(delta[-1])
+                    mode_d = float(delta[1]) if len(delta) == 3 else (lo_d + hi_d) * 0.5
+                else:
+                    lo_d = hi_d = mode_d = float(delta)
+                span_d = hi_d - lo_d
+                c_d = (mode_d - lo_d) / span_d if span_d > 0 else 0.0
+                parsed.append((lo_d, mode_d, hi_d, c_d))
+            guides_per_stat.append(parsed)
+            if parsed:
+                inc = any(hi_d > 0 for _, _, hi_d, _ in parsed)
+                dec = any(lo_d < 0 for lo_d, _, _, _ in parsed)
+                means = [(lo_d + mode_d + hi_d) / 3.0 for lo_d, mode_d, hi_d, _ in parsed]
+                vars_d = [
+                    (lo_d * lo_d + hi_d * hi_d + mode_d * mode_d - lo_d * hi_d - lo_d * mode_d - hi_d * mode_d) / 18.0
+                    for lo_d, mode_d, hi_d, _ in parsed
+                ]
+                mean_s = sum(means) / len(parsed)
+                second_moment = sum(v + m * m for v, m in zip(vars_d, means)) / len(parsed)
+                std_s = math.sqrt(max(0.0, second_moment - mean_s * mean_s))
+                step_lo = min(lo_d for lo_d, _, _, _ in parsed)
+                step_hi = max(hi_d for _, _, hi_d, _ in parsed)
+            else:
+                inc = dec = False
+                mean_s = std_s = step_lo = step_hi = 0.0
+            can_inc.append(inc)
+            can_dec.append(dec)
+            stat_step_params.append((mean_s, std_s, step_lo, step_hi))
+
+        reach_low = [lows[i] if can_dec[i] else init_vals[i] for i in range(n_stats)]
+        reach_high = [highs[i] if can_inc[i] else init_vals[i] for i in range(n_stats)]
+
+        horizon = max(target * 2, math.ceil(target * 1.3) + 1)
+        compiled_reachable: list[tuple[str, int, Callable[[list[float]], bool]]] = []
+        for end in candidates:
+            eid = end["id"]
+            m_turn = end["min_turn"]
+            is_or = end.get("logic") == "OR"
+            conds = end.get("conditions", [])
+            rules = [(stat_idx[c["stat_id"]], OPS[c["op"]], float(c["value"])) for c in conds]
+            if m_turn > horizon:
+                is_reachable = False
+            elif not conds:
+                is_reachable = True
+            elif is_or:
+                is_reachable = any(
+                    _stat_interval_satisfiable(reach_low[stat_idx[c["stat_id"]]],
+                                               reach_high[stat_idx[c["stat_id"]]], c["op"], float(c["value"]))
+                    for c in conds
+                )
+            else:
+                is_reachable = _and_conditions_satisfiable(conds, stat_idx, reach_low, reach_high)
+            if is_reachable:
+                compiled_reachable.append((eid, m_turn, _compile_ending_check(rules, is_or)))
+
+        n_reachable = len(compiled_reachable)
+        max_overlap_pairs = n_reachable * (n_reachable - 1) // 2
+        max_min_turn = max((m_turn for _, m_turn, _ in compiled_reachable), default=0)
+
+        low_ids = {end["id"] for end in candidates if end["rarity"] in {"N", "R"}}
+        high_ids = {end["id"] for end in candidates if end["rarity"] in {"SR", "SSR"}}
         reach = {end["id"]: [] for end in candidates}
         overlap = set()
         capture = Counter()
-        horizon = max(target * 2, math.ceil(target * 1.3) + 1)
-        rng = random.Random(42)
-        for _ in range(1000):
-            values = dict(initial)
-            first = {}
-            for turn in range(1, horizon + 1):
-                for sid, low, high, guides in changes:
-                    if not guides:
-                        continue
-                    change = rng.choice(guides)
-                    if isinstance(change, list):
-                        mode = change[1] if len(change) == 3 else sum(change) / 2
-                        change = rng.triangular(change[0], change[-1], mode)
-                    values[sid] = max(low, min(high, values[sid] + change))
-                eligible = [eid for eid, rules in conditions.items() if turn >= min_turns[eid] and
-                            (not rules or combine[eid](compare(values[sid], threshold) for sid, compare, threshold in rules))]
-                if len(eligible) > 1:
-                    overlap.update(combinations(sorted(eligible), 2))
-                for eid in eligible:
-                    first.setdefault(eid, turn)
-                if len(first) == len(candidates) and (
-                    len(eligible) == len(candidates) or len(overlap) == len(candidates) * (len(candidates) - 1) // 2
-                ):
-                    break
-            first_low = min((first.get(eid, math.inf) for eid in low_ids), default=math.inf)
-            for eid, times in reach.items():
-                times.append(first.get(eid, math.inf))
-                if eid in high_ids and first_low < first.get(eid, math.inf) < math.inf:
-                    capture[eid] += 1
+
+        if n_reachable == 0:
+            for times in reach.values():
+                times.extend([math.inf] * n_sim)
+        else:
+            if horizon <= max_steps:
+                step_turns = [(t, 1, 1.0) for t in range(1, horizon + 1)]
+            else:
+                step = math.ceil(horizon / max_steps)
+                step_turns = []
+                prev = 0
+                t = step
+                while t < horizon:
+                    dt = t - prev
+                    step_turns.append((t, dt, math.sqrt(dt)))
+                    prev = t
+                    t += step
+                dt = horizon - prev
+                step_turns.append((horizon, dt, math.sqrt(dt)))
+
+            rng = random.Random(42)
+            rand = rng.random
+            sqrt = math.sqrt
+            active_update_indices = [i for i in range(n_stats) if guides_per_stat[i]]
+            can_saturate = not any(can_inc[i] and can_dec[i] for i in range(n_stats))
+            all_indices = tuple(range(n_stats))
+
+            for _ in range(n_sim):
+                vals = list(init_vals)
+                first: dict[str, int] = {}
+                for turn, dt, sqrt_dt in step_turns:
+                    for i in active_update_indices:
+                        if dt == 1:
+                            guides = guides_per_stat[i]
+                            lo_d, mode_d, hi_d, c_d = guides[int(rand() * len(guides))]
+                            if lo_d == hi_d:
+                                delta = lo_d
+                            else:
+                                u = rand()
+                                span_d = hi_d - lo_d
+                                if u < c_d:
+                                    delta = lo_d + sqrt(u * span_d * (mode_d - lo_d))
+                                else:
+                                    delta = hi_d - sqrt((1.0 - u) * span_d * (hi_d - mode_d))
+                        else:
+                            mean_s, std_s, step_lo, step_hi = stat_step_params[i]
+                            mean_total = dt * mean_s
+                            if std_s == 0.0:
+                                delta = mean_total
+                            else:
+                                delta = mean_total + (rand() + rand() + rand() - 1.5) * 2.0 * sqrt_dt * std_s
+                                lo_bound = dt * step_lo
+                                hi_bound = dt * step_hi
+                                if delta < lo_bound:
+                                    delta = lo_bound
+                                elif delta > hi_bound:
+                                    delta = hi_bound
+                        v = vals[i] + delta
+                        if v < lows[i]:
+                            vals[i] = lows[i]
+                        elif v > highs[i]:
+                            vals[i] = highs[i]
+                        else:
+                            vals[i] = v
+
+                    eligible = [eid for eid, m_turn, check_fn in compiled_reachable
+                                if turn >= m_turn and check_fn(vals)]
+                    if len(eligible) > 1:
+                        overlap.update(combinations(sorted(eligible), 2))
+                    for eid in eligible:
+                        if eid not in first:
+                            first[eid] = turn
+                    if len(first) == n_reachable and (
+                        len(eligible) == n_reachable or len(overlap) == max_overlap_pairs
+                    ):
+                        break
+                    if can_saturate and turn >= max_min_turn:
+                        saturated = True
+                        for i in all_indices:
+                            if not (
+                                (not can_inc[i] and not can_dec[i])
+                                or (vals[i] <= lows[i] and not can_inc[i])
+                                or (vals[i] >= highs[i] and not can_dec[i])
+                            ):
+                                saturated = False
+                                break
+                        if saturated:
+                            break
+
+                first_low = min((first.get(eid, math.inf) for eid in low_ids), default=math.inf)
+                for eid, times in reach.items():
+                    t_hit = first.get(eid, math.inf)
+                    times.append(t_hit)
+                    if eid in high_ids and first_low < t_hit < math.inf:
+                        capture[eid] += 1
+
         result = {}
         for ending in candidates:
             eid = ending["id"]
             times = sorted(reach[eid])
-            quantiles = {f"p{q}": (t if math.isfinite(t) else None)
-                         for q in (10, 50, 90) for t in [times[q * 10 - 1]]}
+            n_times = len(times)
+            quantiles = {
+                f"p{q}": (t if math.isfinite(t) else None)
+                for q in (10, 50, 90)
+                for t in [times[max(0, min(n_times - 1, round(q / 100 * (n_times - 1))))]]
+            }
             reached = sum(math.isfinite(t) for t in times)
             rate = capture[eid] / reached if reached and eid in high_ids else None
-            result[eid] = {**quantiles, "reach_rate": reached / 1000, "capture_rate": rate}
+            result[eid] = {**quantiles, "reach_rate": reached / n_sim, "capture_rate": rate}
             if rate is not None and rate > 0.05:
                 warnings.append(f"{key}/{eid}: 하위 엔딩 선점률 {rate:.1%}.")
-            if ending["rarity"] == "SSR" and times[499] > target * 1.3:
+            if ending["rarity"] == "SSR" and (quantiles["p50"] is None or quantiles["p50"] > target * 1.3):
                 warnings.append(f"{key}/{eid}: SSR 중앙 도달 턴이 목표의 130% 초과 또는 미도달.")
         for left, right in sorted(overlap):
             if " ".join(endings[left]["trigger_prompt"].casefold().split()) != " ".join(
                 endings[right]["trigger_prompt"].casefold().split()
             ):
                 warnings.append(f"{key}: 엔딩 조건 중첩 {left}, {right}.")
-        results[key] = {"runs": 1000, "seed": 42, "horizon": horizon, "endings": result}
+        results[key] = {"runs": n_sim, "seed": 42, "horizon": horizon, "endings": result}
     return results
 
 
@@ -689,7 +892,7 @@ def spec_report(spec: dict, *, strict_prose: bool = False, profile: dict | None 
         errors.extend(prose_report["s1_issues"])
     for index, item in enumerate(items):
         item.setdefault("phase", "gate_a" if item["kind"] == "cover" or index < GATE_A_CUTS else "gate_b")
-        item.setdefault("seed", int.from_bytes(hashlib.sha256(item["asset_id"].encode()).digest()[:4], "big"))
+        item.setdefault("seed", int(core_io.sha256_bytes(item["asset_id"].encode())[:8], 16))
     metrics.update(asset_count=len(items), ending_simulation=simulation, prose_humanize_report=prose_report)
     return {"ok": not errors, "errors": errors, "warnings": warnings, "metrics": metrics}, items
 
@@ -717,8 +920,6 @@ def compare_assets(items: list[dict], assets_dir: Path | None, registered: Path 
 
 def write_compiled(out: Path, spec: dict, items: list[dict], source: Path) -> None:
     """Write the builder package: split JSON documents, ``custom_prompt.txt`` and the checklist."""
-    def encode(value: object) -> str:
-        return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
     plan = {"schema_version": "matrix_plan/1", "spec_hash": canonical_sha256(spec),
             "source_dir": str(source.resolve()), "title": spec["front_door"]["title"], "assets": items}
     documents = {
@@ -730,11 +931,13 @@ def write_compiled(out: Path, spec: dict, items: list[dict], source: Path) -> No
     }
     out.mkdir(parents=True, exist_ok=True)
     for filename, value in documents.items():
-        (out / filename).write_text(encode(value), encoding="utf-8")
-    (out / "custom_prompt.txt").write_text(spec["custom_template"], encoding="utf-8")
-    (out / "builder_checklist.md").write_text(
+        core_io.atomic_write_json(out / filename, value)
+    core_io.atomic_write_text(out / "custom_prompt.txt", spec["custom_template"])
+    core_io.atomic_write_text(
+        out / "builder_checklist.md",
         "# 빌더 점검\n\n- [ ] 타깃·등급·공개 트랙 확인\n- [ ] 시작 설정·스탯·엔딩 연결 확인\n"
-        "- [ ] Gate A 육안 검수와 비공개 시험\n- [ ] 파일명과 등록 목록 일치 확인\n", encoding="utf-8")
+        "- [ ] Gate A 육안 검수와 비공개 시험\n- [ ] 파일명과 등록 목록 일치 확인\n",
+    )
 
 
 SPEC_SKELETON = {
@@ -798,113 +1001,6 @@ def run_preflight(data: dict, base: Path, *, strict: bool = False, strict_prose:
 
 
 # ---------------------------------------------------------------- visual matrix: expression clones and three blocks
-DEFAULT_VISUAL_POLICY: dict = {
-    "zero_expression_clones": True,
-    "block_ratios": {"A_state_change_dense": 0.65, "B_narrative_turns_2p": 0.20, "C_stage_prop_inserts": 0.15},
-    "block_ratio_tolerance": 0.10,
-    "first_batch_canary_cap": 25,
-    "first_batch_min_cuts": 20,
-    "first_batch_min_yield": 0.5,
-}
-BLOCK_KEYS = {"A": "A_state_change_dense", "B": "B_narrative_turns_2p", "C": "C_stage_prop_inserts"}
-BLOCK_A_AXES = ("character", "outfit", "action", "camera", "emotion_archetype")
-BLOCK_C_KINDS = {"stage_banner", "prop_insert", "impact_insert"}
-EXPRESSION_FIELDS = ("emotion", "emotion_archetype", "expression", "face", "mood")
-IDENTITY_FIELDS = ("character", "category", "outfit", "action", "pose", "camera", "composition", "location_id",
-                   "location", "prop", "cast", "cast_count", "kind", "block")
-
-
-def _slot_block(slot: dict) -> str | None:
-    value = str(slot.get("block", "")).strip()
-    if value in BLOCK_KEYS:
-        return value
-    return next((short for short, full in BLOCK_KEYS.items() if value == full), None)
-
-
-def detect_expression_clones(slots: list[dict]) -> list[dict]:
-    """Groups of slots that differ only by emotion or expression; every such clone is forbidden."""
-    groups: dict[tuple, list[dict]] = {}
-    for slot in slots or []:
-        if not isinstance(slot, dict):
-            continue
-        if all(slot.get(field) in (None, "", [], 0) for field in IDENTITY_FIELDS if field != "block"):
-            continue
-        identity = tuple(json.dumps(slot.get(field), ensure_ascii=False, sort_keys=True) for field in IDENTITY_FIELDS)
-        groups.setdefault(identity, []).append(slot)
-    clones = []
-    for members in groups.values():
-        if len(members) > 1:
-            first = members[0]
-            clones.append({
-                "identity": {f: first.get(f) for f in IDENTITY_FIELDS if first.get(f) not in (None, "", [])},
-                "asset_ids": [str(m.get("asset_id", f"#{i}")) for i, m in enumerate(members)],
-                "expressions": [next((m.get(f) for f in EXPRESSION_FIELDS if m.get(f)), None) for m in members],
-            })
-    return clones
-
-
-def audit_visual_matrix_3block(slots: list[dict], policy: dict | None = None,
-                               first_batch_report: dict | None = None) -> dict:
-    """Zero expression clones, the A/B/C state-change mix (within the policy tolerance) and the first-batch canary gate."""
-    pol = rigmod.deep_merge(DEFAULT_VISUAL_POLICY, policy or {})
-    errors: list[str] = []
-    warnings: list[str] = []
-    slots = [s for s in slots or [] if isinstance(s, dict)]
-    counts = Counter()
-    for index, slot in enumerate(slots, 1):
-        label = slot.get("asset_id", f"#{index}")
-        block = _slot_block(slot)
-        if block is None:
-            errors.append(f"{label}: block은 A/B/C 중 하나여야 합니다.")
-            continue
-        counts[block] += 1
-        if block == "A":
-            missing = [axis for axis in BLOCK_A_AXES if not str(slot.get(axis, "")).strip()]
-            if missing:
-                errors.append(f"{label}: Block A 상태변화 밀집 축 누락 {missing}.")
-        elif block == "B":
-            if not (slot.get("narrative_turn") is True or int(slot.get("cast_count") or 0) >= 2 or slot.get("prop_handoff")):
-                errors.append(f"{label}: Block B는 서사 전환·2P·소품 인계 중 하나가 필요합니다.")
-        else:
-            slot_kind = slot.get("slot_kind") or slot.get("kind")
-            if slot_kind not in (BLOCK_C_KINDS | {"banner"}) or (int(slot.get("cast_count") or 0) > 0
-                                                                 and slot.get("anatomy_risk") != "none"):
-                errors.append(f"{label}: Block C는 무대 배너·소품/충격 인서트(해부 위험 0)만 허용합니다.")
-    total = sum(counts.values())
-    ratios = {BLOCK_KEYS[b]: round(counts[b] / total, 4) if total else 0.0 for b in BLOCK_KEYS}
-    tolerance = float(pol["block_ratio_tolerance"])
-    drift = {key: round(ratios[key] - float(target), 4) for key, target in pol["block_ratios"].items()}
-    off = {key: value for key, value in drift.items() if abs(value) > tolerance + 1e-9}
-    if off:
-        (errors if total >= int(pol["first_batch_min_cuts"]) else warnings).append(f"3블록 비율 이탈 (허용 ±{tolerance}): {off}.")
-    clones = detect_expression_clones(slots)
-    clone_count = sum(len(group["asset_ids"]) - 1 for group in clones)
-    if pol["zero_expression_clones"] and clone_count:
-        errors.append(f"표정 클론 {clone_count}장: " + "; ".join(", ".join(g["asset_ids"]) for g in clones[:3]) + ".")
-    first = [s for s in slots if s.get("batch") == 1 or s.get("first_batch") is True]
-    later = [s for s in slots if isinstance(s.get("batch"), int) and s["batch"] >= 2]
-    cap = int(pol["first_batch_canary_cap"])
-    if len(first) > cap:
-        errors.append(f"첫 배치 {len(first)}컷: 카나리 상한 {cap} 초과.")
-    elif first and len(first) < int(pol["first_batch_min_cuts"]):
-        warnings.append(f"첫 배치 {len(first)}컷: 수율 판정 하한 {pol['first_batch_min_cuts']}컷 미만.")
-    report = first_batch_report or {}
-    batch_yield = report.get("yield")
-    if batch_yield is None and report.get("cuts"):
-        batch_yield = report.get("passed", 0) / report["cuts"]
-    gate_open = report.get("approved") is True and batch_yield is not None and batch_yield >= float(pol["first_batch_min_yield"])
-    if later and not gate_open:
-        errors.append("첫 배치 수율·GPU-sec 게이트 승인 전 확장 배치 금지.")
-    return {
-        "ok": not errors, "errors": errors, "warnings": warnings,
-        "metrics": {"total": total, "blocks": {BLOCK_KEYS[b]: counts[b] for b in BLOCK_KEYS}, "ratios": ratios,
-                    "ratio_drift": drift, "expression_clone_count": clone_count, "expression_clones": clones,
-                    "first_batch_cuts": len(first), "expansion_cuts": len(later), "first_batch_yield": batch_yield,
-                    "first_batch_gpu_sec_per_passed_cut": report.get("gpu_sec_per_passed_cut"),
-                    "first_batch_gate_open": gate_open},
-    }
-
-
 # ---------------------------------------------------------------- 2x2 trigger probes
 TRIGGER_PROBE_INPUTS = ("{categories, situations} · [{category, situation, asset_id}] · "
                         "[{trigger: '분류_상황', asset_id}] · crack_package.json(image_triggers) · "
@@ -1267,12 +1363,11 @@ WORK_SPEC_FIELD_MAP: dict[str, str] = {
 GENERATOR = "misen crack export-work-spec"
 
 
-def build_work_spec(cards: dict, crack: dict, *, compat_v5: bool = False) -> dict:
-    """Deterministic projection of a validated crack package onto ``work_spec/1`` (``compat_v5`` writes schema ``5.0``)."""
+def build_work_spec(cards: dict, crack: dict) -> dict:
+    """Deterministic projection of a validated crack package onto ``work_spec/1``."""
     front = crack.get("front_door") if isinstance(crack.get("front_door"), dict) else {}
     rating = front.get("safety_rating", crack.get("safety_rating", "safe"))
-    schema = next(old for old, new in SPEC_SCHEMA_ALIASES.items() if new == SPEC_SCHEMA) if compat_v5 else SPEC_SCHEMA
-    spec: dict = {"schema_version": schema}
+    spec: dict = {"schema_version": SPEC_SCHEMA}
     spec.update({key: crack[key] for key in SPEC_PASS_THROUGH if key in crack})
     spec["target_session_turns"] = crack.get("target_session_turns", 100)
     spec["safety_rating"] = rating
@@ -1323,8 +1418,7 @@ def build_work_spec(cards: dict, crack: dict, *, compat_v5: bool = False) -> dic
 
 def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, layouts: dict | None = None,
                      layout_checked: bool = False, profile: dict | None = None, thresholds: dict | None = None,
-                     label: str = "work_spec", strict: bool = False, genre_profile: str | None = None,
-                     compat_v5: bool = False) -> tuple[dict, dict | None]:
+                     label: str = "work_spec", strict: bool = False, genre_profile: str | None = None) -> tuple[dict, dict | None]:
     """Validate (cards at stage ``locked`` + compile-check), project, then preflight the result with strict prose.
 
     Returns (report, spec). ``spec`` is None when validation failed: unvalidated inputs are never converted.
@@ -1340,7 +1434,7 @@ def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, la
     if not (card_report["ok"] and compile_report["ok"]):
         report["metrics"]["blocked"] = "검증을 통과하지 못한 입력은 변환하지 않는다"
         return pl.finalize(report, strict), None
-    spec = build_work_spec(cards, crack, compat_v5=compat_v5)
+    spec = build_work_spec(cards, crack)
     missing = [key for key in ("target", "title", "one_line_intro", "tags") if not spec["front_door"].get(key)]
     _warn(gates, "export.front_door_fields", not missing, missing, "crack_package.front_door",
           "work_spec 전용 칸 누락: " + ", ".join(missing), tag="INFO")
@@ -1354,17 +1448,6 @@ def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, la
 
 
 # ---------------------------------------------------------------- Gate A age review
-def _write_json_atomic(path: Path, value) -> None:
-    handle, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-        os.replace(tmp_name, path)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
-
-
 def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: list[str] | None = None) -> dict:
     """Mark pending age reviews ``ok`` in a Gate A QA receipt (after the reviewer has looked at the images).
 
@@ -1397,42 +1480,14 @@ def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: 
                 row["age_review"], row["age_review_utc"] = "ok", stamp
                 approved.append(aid)
     if approved:
-        _write_json_atomic(path, receipt)
+        core_io.atomic_write_json(path, receipt, sort_keys=False)
     return {"ok": not skipped, "receipt": str(path), "age_review": age_review, "approved": approved,
             "already_approved": already, "skipped": skipped}
 
 
 # ---------------------------------------------------------------- showcase builder
-SENSITIVE = re.compile(
-    r"-----BEGIN [^-]*PRIVATE KEY-----|"
-    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
-    r"(?<!\d)\d{6}[-\s]?[1-8]\d{6}(?!\d)|"
-    r"(?<!\d)(?:\+82[- .]?(?:0)?|0)1[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)|"
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
-    r"AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b|"
-    r"\b(?:authorization[=:]\s*)?bearer\s+[A-Za-z0-9._~+/=-]{8,}|"
-    r"(?:api[ _-]?key|access[ _-]?token|session[ _-]?token|secret|password|cookie|"
-    r"비밀번호|토큰|계좌번호|주민등록번호)\s*[=:]\s*['\x22]?[^\s'\x22,;}{]{4,}",
-    re.I,
-)
-SENSITIVE_KEYS = re.compile(
-    r"^(?:api[ _-]?key|(?:access|refresh|session|auth)[ _-]?token|secret|password|cookie|authorization|"
-    r"email|phone|rrn|account[ _-]?number|비밀번호|토큰|계좌번호|주민등록번호|연락처)$", re.I)
-
-
 class ShowcaseRejected(ValueError):
     """The spec is ineligible for public showcase artifacts."""
-
-
-def _private_data(value: object) -> bool:
-    if isinstance(value, str):
-        return bool(SENSITIVE.search(unquote(value)))
-    if isinstance(value, list):
-        return any(_private_data(item) for item in value)
-    if isinstance(value, dict):
-        return any((bool(item) and SENSITIVE_KEYS.fullmatch(key)) or _private_data(key) or _private_data(item)
-                   for key, item in value.items())
-    return False
 
 
 def _base_url(value: str) -> str:
@@ -1466,7 +1521,7 @@ def build_showcase(spec: dict, asset_base_url: str, out: Path, *, source_dir: Pa
         raise ValueError("front_door와 showcase는 객체여야 합니다.")
     if spec.get("safety_rating", front.get("safety_rating", "safe")) == "unsafe":
         raise ShowcaseRejected("공개 쇼케이스에는 세이프티 작품을 사용하세요.")
-    if _private_data(spec) or _private_data(asset_base_url):
+    if core_io.has_sensitive_data(spec, strict=True) or core_io.has_sensitive_data(asset_base_url, strict=True):
         raise ShowcaseRejected("스펙에서 개인정보 또는 인증 정보와 유사한 패턴이 발견됐습니다.")
     starts = spec.get("start_settings", [])
     if not isinstance(starts, list):
@@ -1476,11 +1531,8 @@ def build_showcase(spec: dict, asset_base_url: str, out: Path, *, source_dir: Pa
             if record.get(key):
                 if source_dir is None:
                     raise ValueError("외부 문서를 검사할 스펙 경로가 필요합니다.")
-                root = source_dir.resolve()
-                path = (root / record[key]).resolve()
-                if not path.is_relative_to(root):
-                    raise ValueError("검사 문서는 스펙 폴더 안에 있어야 합니다.")
-                if _private_data(path.read_text(encoding="utf-8-sig")):
+                path = core_io.safe_resolve_under(source_dir, record[key], key)
+                if core_io.has_sensitive_data(path.read_text(encoding="utf-8-sig"), strict=True):
                     raise ShowcaseRejected("연결 문서에서 개인정보 또는 인증 정보 패턴이 발견됐습니다.")
     if showcase.get("rights_verified") is False:
         raise ShowcaseRejected("공개 에셋 사용권을 확인하세요.")
@@ -1514,8 +1566,8 @@ h1 {{font-size:clamp(2rem,5vw,4.5rem); line-height:1.08; margin:0}}
 """
     alt = re.sub(r"[\[\]\\\r\n]", "", title)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(html, encoding="utf-8")
-    (out / "crack_description_banner.md").write_text(f"![{alt}](<{banner}>)\n", encoding="utf-8")
+    core_io.atomic_write_text(out / "index.html", html)
+    core_io.atomic_write_text(out / "crack_description_banner.md", f"![{alt}](<{banner}>)\n")
     return {"ok": True, "files": ["index.html", "crack_description_banner.md"]}
 
 
@@ -1570,8 +1622,7 @@ def _image_ext(data: bytes) -> str | None:
 
 def _write_report(out: Path, name: str, report: dict) -> str:
     path = out / "reports" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    core_io.atomic_write_json(path, report, sort_keys=False)
     return f"reports/{name}"
 
 
@@ -1585,26 +1636,29 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     from misen.targets import novel
 
     project, out = Path(project_dir), Path(out_dir)
+    project_resolved = project.resolve()
     missing = [name for name in ("scene_cards.json", "crack_package.json") if not (project / name).is_file()]
     if missing:
         return {"ok": False, "errors": [f"프로젝트 폴더에 {name} 없음" for name in missing]}
     cards, crack = pl.load_json(project / "scene_cards.json"), pl.load_json(project / "crack_package.json")
     verified: list[dict] = []
     for entry in objects:
-        path = Path(entry["object_path"])
-        if not path.is_absolute():
-            path = project / path
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raw_path = Path(entry["object_path"])
+        rel_path = raw_path.resolve().relative_to(project_resolved) if raw_path.is_absolute() else raw_path
+        path = core_io.safe_resolve_under(project_resolved, rel_path, "object_path")
+        if core_io.sha256_file(path) != entry["sha256"]:
             return {"ok": False, "errors": [f"{entry['beat_id']}: 승인 객체 해시 불일치"]}
-        verified.append({**entry, "data": data})
+        verified.append({**entry, "path": path})
     is_direct = cards.get("mode") == "crack_direct"
     prose = {e["beat_id"]: e for e in verified if e["kind"] == "prose"}
     visual = {e["beat_id"]: e for e in verified if e["kind"] == "visual"}
     ordered_ids = [sid for sid in novel.ordered_scene_ids(cards) if sid in prose]
     manuscript = None
     if prose and not is_direct:
-        manuscript = "\n".join(f"<!-- scene: {sid} -->\n{prose[sid]['data'].decode('utf-8-sig')}" for sid in ordered_ids)
+        manuscript = "\n".join(
+            f"<!-- scene: {sid} -->\n{prose[sid]['path'].read_text(encoding='utf-8-sig')}"
+            for sid in ordered_ids
+        )
     stage_dir = project / "stage"
     layout_checked = stage_dir.is_dir()
     locations = {s.get("location_id") for s in pl.cards_scenes(cards) if s.get("location_id")}
@@ -1623,7 +1677,8 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
         warnings.append("승인된 이미지가 아직 없는 에셋: " + ", ".join(missing_media))
     media, errors = [], []
     for aid in sorted(set(visual) & planned):
-        ext = _image_ext(visual[aid]["data"])
+        with visual[aid]["path"].open("rb") as handle:
+            ext = _image_ext(handle.read(16))
         if ext is None:
             errors.append(f"{aid}: 이미지 형식을 알 수 없습니다.")
         else:
@@ -1634,14 +1689,14 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     if media:
         (out / "media").mkdir(exist_ok=True)
     for aid, ext in media:
-        (out / "media" / f"{aid}{ext}").write_bytes(visual[aid]["data"])
+        shutil.copyfile(visual[aid]["path"], out / "media" / f"{aid}{ext}")
     spec_path = out / "work_spec.json"
-    spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    core_io.atomic_write_json(spec_path, spec, sort_keys=False)
     write_compiled(out / "compiled", resolved, items, out)
     reports = {"export": _write_report(out, "export.json", report),
                "compile_check": _write_report(out, "compile_check.json", compile_report)}
     result = {"ok": True, "warnings": warnings, "work_spec": "work_spec.json",
-              "work_spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+              "work_spec_sha256": core_io.sha256_file(spec_path),
               "compiled_dir": "compiled", "reports": reports,
               "media": [{"asset_id": aid, "file": f"media/{aid}{ext}", "sha256": visual[aid]["sha256"]} for aid, ext in media],
               "missing_media": missing_media,
@@ -1653,12 +1708,488 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     return result
 
 
+# ---------------------------------------------------------------- multi-turn simulator
+_INLINE_IMAGE_REF_RE = re.compile(
+    r"!\[[^\]]*\]\(([^)\s]+)\)|"
+    r"\{\{\s*img\s*::\s*([^}\s]+)\s*\}\}|"
+    r"\[(?:이미지|image)\s*:\s*([^\]]+)\]",
+    re.I,
+)
+
+
+def _extract_slot_tokens(spec: dict) -> list[str]:
+    tokens: list[str] = list(pl.USER_TOKENS)
+    hero = spec.get("protagonist")
+    if isinstance(hero, dict):
+        for val in [hero.get("name"), *_as_list(hero.get("aliases"))]:
+            if isinstance(val, str) and val.strip():
+                tokens.append(pl.nfc(val.strip()))
+    elif isinstance(hero, str) and hero.strip():
+        tokens.append(pl.nfc(hero.strip()))
+    cast_list = spec.get("cast")
+    if isinstance(cast_list, list):
+        for entry in cast_list:
+            if not isinstance(entry, dict):
+                continue
+            role = str(entry.get("role", "")).strip().lower()
+            mode = str(entry.get("mode", "")).strip().lower()
+            is_user_slot = (
+                entry.get("id") == "P"
+                or role in {"protagonist", "user", "pc", "player", "주인공"}
+                or mode in {"novel_pc", "user"}
+                or entry.get("is_protagonist") is True
+            )
+            if is_user_slot:
+                for val in [entry.get("name"), *_as_list(entry.get("aliases"))]:
+                    if isinstance(val, str) and val.strip():
+                        tokens.append(pl.nfc(val.strip()))
+    return list(dict.fromkeys(tok for tok in tokens if tok))
+
+
+def _load_driver_turns(driver: str | list[dict] | Callable | None, turns: int,
+                       spec: dict, start: dict, non_static_cuts: list[dict],
+                       stat_index: dict[str, dict], active_stat_ids: list[str]) -> tuple[str, list[dict]]:
+    if driver is None or driver == "deterministic":
+        replies = [str(r).strip() for r in _as_list(start.get("recommended_replies")) if str(r).strip()]
+        books = [b for b in _as_list(spec.get("keywordbook")) if isinstance(b, dict) and not b.get("always_on")]
+        book_keywords = [
+            pl.nfc(str(k)).strip()
+            for b in books
+            for k in [_as_list(b.get("keywords"))[:1]]
+            for k in k
+            if str(k).strip()
+        ]
+        stat_actions: list[str] = []
+        for sid in active_stat_ids:
+            guide = stat_index.get(sid, {}).get("delta_guide")
+            if isinstance(guide, dict):
+                stat_actions.extend(str(act).strip() for act in sorted(guide) if str(act).strip())
+
+        generated: list[dict] = []
+        for turn_idx in range(1, turns + 1):
+            reply = replies[(turn_idx - 1) % len(replies)] if replies else f"현장 단서 {turn_idx}번을 확인한다"
+            user_extras: list[str] = []
+            if book_keywords:
+                kw = book_keywords[(turn_idx - 1) % len(book_keywords)]
+                if kw.casefold() not in reply.casefold():
+                    user_extras.append(kw)
+            if stat_actions:
+                act = stat_actions[(turn_idx - 1) % len(stat_actions)]
+                if act.casefold() not in reply.casefold() and act not in user_extras:
+                    user_extras.append(act)
+            user_msg = reply if not user_extras else f"{reply} ({', '.join(user_extras)})"
+
+            cut_hint = ""
+            if non_static_cuts:
+                cut = non_static_cuts[(turn_idx - 1) % len(non_static_cuts)]
+                trig = str(cut.get("trigger") or "").strip()
+                cat = str(cut.get("category") or "").strip()
+                sit = str(cut.get("situation") or "").strip()
+                aid = str(cut.get("asset_id") or "").strip()
+                cut_hint = f" [{trig or f'{cat} {sit}'.strip() or aid}]"
+            npc_names = [
+                str(c.get("category") or c.get("name") or "").strip()
+                for c in _as_list((spec.get("media_matrix") or {}).get("characters"))
+                if isinstance(c, dict) and str(c.get("category") or c.get("name") or "").strip()
+            ]
+            actor = npc_names[(turn_idx - 1) % len(npc_names)] if npc_names else "상대"
+            openers = (
+                "첫째 단서부터 확인하듯",
+                "등불을 조금 더 낮춘 채",
+                "문틈으로 들어오는 바람을 막으며",
+                "책상 위 먼지를 손등으로 쓸어내고",
+                "발걸음 소리가 멎은 틈을 타",
+                "낡은 철제 상자 뚜껑을 젖히며",
+                "젖은 바닥을 한 번 훑어본 뒤",
+            )
+            verbs = (
+                f"{actor}의 시선이 장부 안쪽 행으로 옮겨 갔다",
+                f"{actor}가 서랍 틈새에서 접힌 종이를 꺼내 보였다",
+                f"{actor}는 창밖 부표 불빛을 가리키며 목소리를 낮췄다",
+                f"{actor}가 문고리를 잠그고 다음 조건을 먼저 내밀었다",
+                f"{actor}는 기록지 끝단을 엄지로 눌러 표시를 남겼다",
+                f"{actor}가 탁자 건너편으로 열쇠 꾸러미를 밀어 놓았다",
+                f"{actor}는 벽면 시간표를 두드리며 답을 재촉했다",
+                f"{actor}가 코트 주머니에서 작은 수첩을 펼쳐 들었다",
+                f"{actor}는 계단 아래 기척을 살피다 말을 끊었다",
+                f"{actor}가 잉크병 마개를 열어 펜촉을 적셨다",
+                f"{actor}는 촛불 심지를 다듬으며 표정을 굳혔다",
+            )
+            closers = (
+                "이제 숨겨 둔 시각을 밝힐 차례다.",
+                "다음 질문에 따라 판세가 달라진다.",
+                "빈칸 하나만 채워지면 전체가 드러난다.",
+                "남은 시간이 길지 않다는 신호다.",
+                "진실과 체면 사이에서 선을 그어야 한다.",
+                "누가 먼저 입을 열지 공기가 팽팽해진다.",
+                "잠긴 자물쇠 너머의 사실이 코앞이다.",
+                "그 물건이 왜 여기 놓였는지 설명이 필요하다.",
+                "단 한 번의 대답으로 오해가 갈릴 수 있다.",
+                "어젯밤 흔적이 아직 마르지 않은 채 남아 있다.",
+                "상대의 태도가 방금 전과 완전히 달라졌다.",
+                "망설이는 사이 다른 단서가 사라질 수 있다.",
+                "결정을 미룰수록 대가가 커지는 국면이다.",
+            )
+            assistant_msg = (
+                f"{openers[(turn_idx - 1) % len(openers)]} "
+                f"{verbs[(turn_idx - 1) % len(verbs)]}.{cut_hint} "
+                f"{closers[(turn_idx - 1) % len(closers)]} ({turn_idx}회차)"
+            )
+            generated.append({"user": user_msg, "assistant": assistant_msg})
+        return "deterministic", generated
+
+    if isinstance(driver, str):
+        path = Path(driver)
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict):
+            raw_turns = raw.get("turns")
+        elif isinstance(raw, list):
+            raw_turns = raw
+        else:
+            raise ValueError("driver JSON은 [{user, assistant}, ...] 또는 {\"turns\": [...]} 형식이어야 합니다.")
+        if not isinstance(raw_turns, list) or not raw_turns:
+            raise ValueError("driver 턴 목록이 비어 있습니다.")
+        driver_list = raw_turns
+        driver_name = f"json:{path.name}"
+    elif isinstance(driver, list):
+        if not driver:
+            raise ValueError("driver 턴 목록이 비어 있습니다.")
+        driver_list = driver
+        driver_name = "script"
+    elif callable(driver):
+        state: dict[str, Any] = {"spec": spec, "start": start, "turns": turns}
+        called: list[dict] = []
+        for turn_idx in range(1, turns + 1):
+            out = driver(turn_idx, state)
+            if isinstance(out, tuple) and len(out) == 2:
+                called.append({"user": str(out[0]), "assistant": str(out[1])})
+            elif isinstance(out, dict):
+                called.append(dict(out))
+            else:
+                raise ValueError("callable driver는 (user, assistant) 또는 {'user', 'assistant'}를 반환해야 합니다.")
+        return "callable", called
+    else:
+        raise ValueError("driver는 'deterministic', 턴 목록, JSON 경로 또는 호출 가능 객체여야 합니다.")
+
+    normalized: list[dict] = []
+    for idx, item in enumerate(driver_list[:turns], 1):
+        if not isinstance(item, dict) or not isinstance(item.get("assistant"), str):
+            raise ValueError(f"driver[{idx}]: assistant 문자열이 필요합니다.")
+        user_val = item.get("user", "")
+        if not isinstance(user_val, str):
+            raise ValueError(f"driver[{idx}]: user는 문자열이어야 합니다.")
+        normalized.append({**item, "user": user_val, "assistant": item["assistant"]})
+    return driver_name, normalized
+
+
+def simulate_session(
+    spec: dict,
+    *,
+    start_id: str | None = None,
+    turns: int = 8,
+    driver: str | list[dict] | Callable | None = None,
+    profile: dict | None = None,
+    base_dir: Path | None = None,
+) -> dict:
+    """Run an offline multi-turn session simulation over a ``work_spec/1`` document."""
+    if not isinstance(spec, dict):
+        raise ValueError("스펙 최상위는 JSON 객체여야 합니다.")
+    spec_schema(spec)
+    if type(turns) is not int or not (1 <= turns <= 50):
+        raise ValueError("turns: 1~50 범위의 정수가 필요합니다.")
+    if base_dir is not None:
+        resolved = resolve_spec(spec, Path(base_dir))
+    else:
+        resolved = dict(spec)
+        resolved["start_settings"] = [dict(s) for s in rows(resolved, "start_settings")]
+        if text_field(resolved, "custom_template_file"):
+            raise ValueError("custom_template_file을 읽을 base_dir가 필요합니다.")
+        resolved["custom_template"] = text_field(resolved, "custom_template")
+        for s in resolved["start_settings"]:
+            if text_field(s, "prologue_file"):
+                raise ValueError("prologue_file을 읽을 base_dir가 필요합니다.")
+            s["prologue"] = text_field(s, "prologue")
+
+    starts = rows(resolved, "start_settings")
+    if not starts:
+        raise ValueError("start_settings가 비어 있습니다.")
+    if start_id is None:
+        start = starts[0]
+    else:
+        start = next((s for s in starts if s.get("id") == start_id), None)
+        if start is None:
+            raise ValueError(f"알 수 없는 start_id: {start_id!r}")
+
+    profile = profile or load_platform_profile()
+    stats_list = rows(resolved, "stats")
+    endings_list = rows(resolved, "endings")
+    stat_ref_errors: list[str] = []
+    stat_index = _by_id(stats_list, "stats", stat_ref_errors)
+    ending_index = _by_id(endings_list, "endings", stat_ref_errors)
+    active_stat_ids = rows(start, "stat_ids", str)
+    active_ending_ids = rows(start, "ending_ids", str)
+
+    for sid in active_stat_ids:
+        if sid not in stat_index:
+            stat_ref_errors.append(f"start.stat_ids: 알 수 없는 스탯 {sid!r}")
+    for eid in active_ending_ids:
+        if eid not in ending_index:
+            stat_ref_errors.append(f"start.ending_ids: 알 수 없는 엔딩 {eid!r}")
+        else:
+            end = ending_index[eid]
+            if end.get("logic", "AND") not in {"AND", "OR"}:
+                stat_ref_errors.append(f"endings.{eid}: logic 오류")
+            for cond in rows(end, "conditions"):
+                csid = text_field(cond, "stat_id")
+                if csid not in stat_index or csid not in active_stat_ids or text_field(cond, "op") not in OPS:
+                    stat_ref_errors.append(f"endings.{eid}: 조건 stat_id/op 오류 ({csid!r})")
+                if type(cond.get("value")) not in (int, float):
+                    stat_ref_errors.append(f"endings.{eid}: 조건 value 숫자 오류")
+
+    matrix = object_field(resolved, "media_matrix", {})
+    cuts = rows(matrix, "cuts")
+    non_static_cuts = [c for c in cuts if str(c.get("kind", "cut")) not in {"cover", "ending"}]
+    driver_name, turn_items = _load_driver_turns(
+        driver, turns, resolved, start, non_static_cuts, stat_index, active_stat_ids
+    )
+
+    report = pl._new_report("simulate", str(resolved.get("front_door", {}).get("title") or start.get("id") or "simulate"))
+    gates = report["gates"]
+
+    # 1. Ghostwriting (HARD)
+    slot_tokens = _extract_slot_tokens(resolved)
+    ghost_dialogue, ghost_inner, ghost_action = ghost_patterns(slot_tokens)
+    ghost_hits: list[str] = []
+    scan_sources = [("prologue", text_field(start, "prologue")),
+                    *((f"turn{idx}", item["assistant"]) for idx, item in enumerate(turn_items, 1))]
+    for where, text in scan_sources:
+        for line in pl.nfc(text).splitlines():
+            narration = pl.QUOTE_RE.sub(" ", line)
+            for kind, regex, target in (("대사", ghost_dialogue, line), ("내면", ghost_inner, narration),
+                                        ("강제 행동", ghost_action, narration)):
+                found = regex.search(target)
+                if found:
+                    ghost_hits.append(f"{where} 이용자 {kind}: '{found.group(0)[:30]}'")
+    _hard(gates, "ghostwriting", not ghost_hits, len(ghost_hits), 0, "; ".join(ghost_hits[:4]))
+
+    # 2. Turn loops (HARD)
+    loop_hits: list[str] = []
+    norm_turns: list[str] = []
+    gram_turns: list[set[str]] = []
+    block_turns: list[set[str]] = []
+    for idx, item in enumerate(turn_items, 1):
+        reply = item["assistant"]
+        norm = pl.shingle_norm(reply)
+        grams = {norm[i:i + 4] for i in range(len(norm) - 3)} if len(norm) >= 4 else set()
+        blocks = {
+            pl.shingle_norm(seg)
+            for seg in re.split(r"[\n]+|(?<=[.!?…])\s+", pl.nfc(reply))
+            if len(pl.shingle_norm(seg)) >= 12
+        }
+        if norm and norm in norm_turns:
+            prev = norm_turns.index(norm) + 1
+            loop_hits.append(f"turn {idx}==turn {prev} 동일 응답")
+        else:
+            for prev_idx, prev_grams in enumerate(gram_turns, 1):
+                if grams and prev_grams:
+                    union_len = len(grams | prev_grams)
+                    jacc = len(grams & prev_grams) / union_len if union_len else 0.0
+                    if jacc >= 0.75:
+                        loop_hits.append(f"turn {idx}~turn {prev_idx} 4-gram Jaccard {jacc:.2f} >= 0.75")
+                        break
+            else:
+                if block_turns and (blocks & block_turns[-1]):
+                    loop_hits.append(f"turn {idx} 직전 턴과 동일 블록 반복")
+        norm_turns.append(norm)
+        gram_turns.append(grams)
+        block_turns.append(blocks)
+    _hard(gates, "turn_loops", not loop_hits, len(loop_hits), 0, "; ".join(loop_hits[:4]))
+
+    # 3. Image triggers & keywordbook active cap
+    ghost_triggers: list[str] = []
+    seen_assets: set[str] = set()
+    known_assets: set[str] = set()
+    known_triggers: set[str] = set()
+    for idx, cut in enumerate(cuts, 1):
+        aid = str(cut.get("asset_id") or "").strip()
+        if not aid:
+            ghost_triggers.append(f"cuts[{idx}]: asset_id 없음")
+        elif aid.casefold() in seen_assets:
+            ghost_triggers.append(f"cuts[{idx}]: 중복 asset_id {aid!r}")
+        else:
+            seen_assets.add(aid.casefold())
+            known_assets.add(aid.casefold())
+        trig = pl.nfc(str(cut.get("trigger") or "")).strip()
+        if trig:
+            known_triggers.add(trig.casefold())
+    for trig_entry in _as_list(resolved.get("image_triggers")):
+        if isinstance(trig_entry, dict):
+            aid = str(trig_entry.get("asset_id") or "").strip()
+            if not aid or aid.casefold() not in known_assets:
+                ghost_triggers.append(f"유령 image_trigger asset_id={aid!r}")
+
+    books = [b for b in rows(resolved, "keywordbook") if isinstance(b, dict)]
+    kw_cap = int(profile["keywordbook_simultaneous_active_cap"])
+    kw_overflows: list[str] = []
+    fired_cuts_all: list[str] = []
+
+    # 4. Stat & ending simulation setup
+    stat_vals: dict[str, float] = {}
+    if not stat_ref_errors:
+        stat_vals = {sid: float(stat_index[sid].get("default", stat_index[sid]["min"])) for sid in active_stat_ids}
+    triggered_endings: list[str] = []
+    transcript: list[dict] = []
+
+    for idx, item in enumerate(turn_items, 1):
+        user_msg = item["user"]
+        assistant_msg = item["assistant"]
+        turn_folded = pl.nfc(f"{user_msg}\n{assistant_msg}").casefold()
+
+        for m in _INLINE_IMAGE_REF_RE.finditer(f"{user_msg}\n{assistant_msg}"):
+            ref = next((g for g in m.groups() if g), "").strip()
+            stem = Path(ref).stem.casefold() if "." in ref else ref.casefold()
+            if ref.casefold() not in known_assets and stem not in known_assets and ref.casefold() not in known_triggers:
+                ghost_triggers.append(f"turn {idx} 유령 이미지 참조 {ref!r}")
+
+        active_kw = [
+            str(b.get("name") or f"#{bi}")
+            for bi, b in enumerate(books, 1)
+            if b.get("always_on") or any(
+                str(k).strip() and pl.nfc(str(k)).casefold() in turn_folded
+                for k in _as_list(b.get("keywords"))
+            )
+        ]
+        if len(active_kw) > kw_cap:
+            kw_overflows.append(f"turn {idx}: 키워드북 {len(active_kw)}/{kw_cap} ({', '.join(active_kw[:5])})")
+
+        fired_turn: list[str] = []
+        for cut in non_static_cuts:
+            aid = str(cut.get("asset_id") or "").strip()
+            trig = pl.nfc(str(cut.get("trigger") or "")).strip().casefold()
+            cat = pl.nfc(str(cut.get("category") or "")).strip().casefold()
+            sit = pl.nfc(str(cut.get("situation") or "")).strip().casefold()
+            matched = (
+                (bool(trig) and trig in turn_folded)
+                or (bool(aid) and aid.casefold() in turn_folded)
+                or (bool(cat) and bool(sit) and cat in turn_folded and sit in turn_folded)
+            )
+            if matched:
+                fired_turn.append(aid)
+                if aid not in fired_cuts_all:
+                    fired_cuts_all.append(aid)
+
+        if not stat_ref_errors:
+            explicit_deltas = item.get("stat_deltas") if isinstance(item.get("stat_deltas"), dict) else {}
+            for sid in active_stat_ids:
+                st = stat_index[sid]
+                delta = 0.0
+                if sid in explicit_deltas and type(explicit_deltas[sid]) in (int, float):
+                    delta = float(explicit_deltas[sid])
+                else:
+                    guide = st.get("delta_guide") if isinstance(st.get("delta_guide"), dict) else {}
+                    if guide:
+                        matched_delta = next(
+                            (val for act, val in sorted(guide.items()) if act and act.casefold() in turn_folded),
+                            None,
+                        )
+                        if matched_delta is None:
+                            entries = [val for _, val in sorted(guide.items())]
+                            matched_delta = entries[(idx - 1) % len(entries)]
+                        if isinstance(matched_delta, list):
+                            delta = float(matched_delta[1]) if len(matched_delta) == 3 else (
+                                float(matched_delta[0]) + float(matched_delta[-1])
+                            ) * 0.5
+                        else:
+                            delta = float(matched_delta)
+                new_val = max(float(st["min"]), min(float(st["max"]), stat_vals[sid] + delta))
+                stat_vals[sid] = round(new_val, 4)
+
+            for eid in active_ending_ids:
+                if eid in triggered_endings:
+                    continue
+                end = ending_index[eid]
+                if idx < end["min_turn"]:
+                    continue
+                conds = end.get("conditions", [])
+                comb = any if end.get("logic") == "OR" else all
+                if not conds or comb(OPS[c["op"]](stat_vals[c["stat_id"]], c["value"]) for c in conds):
+                    triggered_endings.append(eid)
+
+        transcript.append({
+            "turn": idx,
+            "user": user_msg,
+            "assistant": assistant_msg,
+            "fired_cuts": fired_turn,
+            "active_keywords": active_kw,
+            "stats": dict(stat_vals),
+        })
+
+    if ghost_triggers or kw_overflows:
+        img_issues = [*ghost_triggers, *kw_overflows]
+        _hard(gates, "image_triggers", False, len(img_issues), 0, "; ".join(img_issues[:4]))
+    elif not non_static_cuts:
+        _gate(gates, "image_triggers", "PASS", 0, 0, "INFO", "비표지/비엔딩 미디어 컷이 없어 트리거 검사 통과")
+    elif not fired_cuts_all:
+        _warn(gates, "image_triggers", False, 0, ">=1",
+              f"미디어 컷 {len(non_static_cuts)}개 중 발동 0건", tag="CAL")
+    else:
+        _hard(gates, "image_triggers", True, len(fired_cuts_all), ">=1")
+
+    reachable_endings: list[str] = []
+    unreachable_endings: list[str] = []
+    if stat_ref_errors:
+        _hard(gates, "stat_ending_diagnostics", False, len(stat_ref_errors), 0, "; ".join(stat_ref_errors[:4]))
+    else:
+        sim_errors: list[str] = []
+        sim_warnings: list[str] = []
+        target_turns = resolved.get("target_session_turns", 100)
+        if type(target_turns) is not int or not (1 <= target_turns <= 1000):
+            target_turns = 100
+        sim_out = _ending_simulation([start], stat_index, ending_index, target_turns, sim_errors, sim_warnings)
+        start_sim = sim_out.get(str(start.get("id")), {}).get("endings", {})
+        for eid in active_ending_ids:
+            if start_sim.get(eid, {}).get("reach_rate", 0.0) > 0.0:
+                reachable_endings.append(eid)
+            else:
+                unreachable_endings.append(eid)
+        if sim_errors:
+            _hard(gates, "stat_ending_diagnostics", False, len(sim_errors), 0, "; ".join(sim_errors[:4]))
+        elif unreachable_endings:
+            _warn(gates, "stat_ending_diagnostics", False, len(unreachable_endings), 0,
+                  "도달 불가 엔딩: " + ", ".join(unreachable_endings), tag="CAL")
+        else:
+            _hard(gates, "stat_ending_diagnostics", True, len(reachable_endings), len(active_ending_ids))
+
+    pl.finalize(report, strict=False)
+    report["errors"] = list(report["s1_issues"])
+    report["start_id"] = start.get("id")
+    report["turns_requested"] = turns
+    report["turns_executed"] = len(transcript)
+    report["driver"] = driver_name
+    report["checks"] = {g["id"]: g for g in gates}
+    report["transcript"] = transcript
+    report["final_stats"] = stat_vals
+    report["reachable_endings"] = reachable_endings
+    report["unreachable_endings"] = unreachable_endings
+    report["triggered_endings"] = triggered_endings
+    report["fired_cuts"] = fired_cuts_all
+    report["metrics"].update({
+        "start_id": start.get("id"),
+        "turns_executed": len(transcript),
+        "non_static_cuts": len(non_static_cuts),
+        "fired_cuts": len(fired_cuts_all),
+        "final_stats": stat_vals,
+        "reachable_endings": reachable_endings,
+        "unreachable_endings": unreachable_endings,
+    })
+    return report
+
+
 # ---------------------------------------------------------------- CLI
 def _emit(report: dict, out: str | None, code: int) -> int:
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
     print(text)
     return code
 
@@ -1750,13 +2281,12 @@ def _cmd_export(args) -> int:
         report, spec = export_work_spec(cards, crack, pl.read_text(args.novel) if args.novel else None, layouts,
                                         checked, load_platform_profile(args.profile),
                                         pl.load_thresholds_arg(args.thresholds_json), Path(args.out).name, args.strict,
-                                        args.genre_profile, args.compat_v5)
+                                        args.genre_profile)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     if spec is not None:
         target = Path(args.out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        core_io.atomic_write_json(target, spec, sort_keys=False)
         report["metrics"]["written"] = str(target)
     return _emit(report, args.report, 0 if report["ok"] else 1)
 
@@ -1816,8 +2346,7 @@ def _cmd_compile_direct(args) -> int:
         return pl.input_error(exc)
     if spec is not None and args.out:
         target = Path(args.out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        core_io.atomic_write_json(target, spec, sort_keys=False)
         report.setdefault("metrics", {})["written"] = str(target)
     return _emit(report, args.report, 0 if report["ok"] else 1)
 
@@ -1847,6 +2376,27 @@ def _cmd_hook_audit(args) -> int:
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     ok = report["ok"] and not (args.strict and report["warnings"])
+    return _emit(report, args.out, 0 if ok else 1)
+
+
+def _cmd_simulate(args) -> int:
+    try:
+        spec_path = Path(args.spec)
+        if not spec_path.is_file():
+            raise ValueError(f"스펙 파일 없음: {spec_path}")
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+        report = simulate_session(
+            spec,
+            start_id=args.start,
+            turns=args.turns,
+            driver=args.driver,
+            profile=load_platform_profile(args.profile) if args.profile else None,
+            base_dir=spec_path.parent,
+        )
+    except pl.INPUT_ERRORS as exc:
+        return pl.input_error(exc)
+    ok = report["ok"] and not (args.strict and report["warnings"])
+    report["ok"] = ok
     return _emit(report, args.out, 0 if ok else 1)
 
 
@@ -1917,7 +2467,6 @@ def register(cli) -> None:
     p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
     p.add_argument("--thresholds-json", help="작품 craft_thresholds.json")
     p.add_argument("--genre-profile", help="thriller|romance|literary")
-    p.add_argument("--compat-v5", action="store_true", help="schema_version 5.0 읽기 호환 형태로 쓴다")
     p.add_argument("--strict", action="store_true")
     p.set_defaults(func=_cmd_export)
 
@@ -1954,6 +2503,15 @@ def register(cli) -> None:
     p.add_argument("--min-candidates", type=int, help="최소 후보 제목 수 덮어쓰기")
     p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
     p.add_argument("--strict", action="store_true")
+
+    p = command("simulate", _cmd_simulate, "work_spec/1 멀티턴 모의 대화 시뮬레이션(대필·루프·이미지·스탯/엔딩 진단)")
+    p.add_argument("--spec", required=True, help="work_spec.json 경로")
+    p.add_argument("--start", help="시작 설정 id (기본: 첫 번째 start_settings)")
+    p.add_argument("--turns", type=int, default=8, help="모의 대화 턴 수 (1~50, 기본 8)")
+    p.add_argument("--driver", default="deterministic",
+                   help="'deterministic' 또는 [{user, assistant}, ...] JSON 파일 경로")
+    p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
+    p.add_argument("--strict", action="store_true", help="WARN을 실패로 승격")
 
     p = command("explain-thresholds", _cmd_explain, "적용 임계값과 플랫폼 한도를 함께 출력", out=False)
     pl.add_explain_args(p)

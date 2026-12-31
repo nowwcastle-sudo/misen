@@ -22,10 +22,11 @@ import json
 import math
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from misen import rig
+from misen import core_io, rig
 
 GROUP_ORDER = ("quality_meta", "count", "character", "copyright", "artist", "general")
 QUALITY = ("masterpiece", "best quality", "good quality", "normal quality", "low quality", "worst quality",
@@ -993,6 +994,23 @@ def lint_prompt(*, safety: str, character: str, costume: str, bg: str, pose: str
     return result
 
 
+DEFAULT_VISUAL_POLICY: dict[str, Any] = {
+    "zero_expression_clones": True,
+    "block_ratios": {"A_state_change_dense": 0.65, "B_narrative_turns_2p": 0.20, "C_stage_prop_inserts": 0.15},
+    "block_ratio_tolerance": 0.10,
+    "first_batch_canary_cap": 25,
+    "first_batch_min_cuts": 20,
+    "first_batch_min_yield": 0.5,
+}
+BLOCK_KEYS = {"A": "A_state_change_dense", "B": "B_narrative_turns_2p", "C": "C_stage_prop_inserts"}
+BLOCK_A_AXES = ("character", "outfit", "action", "camera", "emotion_archetype")
+BLOCK_C_KINDS = {"stage_banner", "prop_insert", "impact_insert"}
+EXPRESSION_FIELDS = ("emotion", "emotion_archetype", "expression", "face", "mood")
+IDENTITY_FIELDS = ("character", "category", "outfit", "action", "pose", "camera", "composition", "location_id",
+                   "location", "prop", "cast", "cast_count", "kind", "block")
+_EMPTY_COMPOSITIONS = frozenset({"empty_location", "location", "prop", "empty"})
+
+
 def block_policy(policy: dict | None) -> tuple[dict, float]:
     policy = policy if isinstance(policy, dict) else {}
     targets = dict(BLOCK_TARGETS)
@@ -1004,6 +1022,16 @@ def block_policy(policy: dict | None) -> tuple[dict, float]:
     return targets, float(policy.get("block_ratio_tolerance", BLOCK_TOLERANCE))
 
 
+def _slot_block(slot: dict) -> str | None:
+    value = str(slot.get("block", "")).strip()
+    if value in BLOCK_KEYS:
+        return value
+    upper = value.upper()
+    if upper in BLOCK_KEYS:
+        return upper
+    return next((short for short, full in BLOCK_KEYS.items() if value == full), None)
+
+
 def _norm_field(asset: dict, *keys: str) -> str:
     for key in keys:
         value = asset.get(key)
@@ -1012,41 +1040,151 @@ def _norm_field(asset: dict, *keys: str) -> str:
     return ""
 
 
+def _norm_slot_value(value: Any) -> str:
+    if isinstance(value, str):
+        return re.sub(r"\s+", " ", value.strip().lower())
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _identity_signature(slot: dict) -> tuple[str, ...]:
+    char_key = _norm_field(slot, "char_id", "character", "base_prompt")
+    outfit_key = _norm_field(slot, "outfit", "costume")
+    action_key = _norm_field(slot, "action", "pose")
+    camera_key = _norm_field(slot, "camera", "composition", "shot")
+    location_key = _norm_field(slot, "location_id", "background", "bg")
+    extra = tuple(
+        _norm_slot_value(slot.get(field))
+        for field in ("category", "location", "prop", "cast", "cast_count", "kind", "block")
+    )
+    return (char_key, outfit_key, action_key, camera_key, location_key, *extra)
+
+
+def _detect_clones(slots: list[dict] | None, *, require_character: bool = False) -> list[dict]:
+    groups: dict[tuple, list[dict]] = {}
+    for slot in slots or []:
+        if not isinstance(slot, dict):
+            continue
+        if slot.get("composition") in _EMPTY_COMPOSITIONS:
+            continue
+        char_key = _norm_field(slot, "char_id", "character", "base_prompt")
+        if require_character and not char_key:
+            continue
+        if all(slot.get(field) in (None, "", [], 0) for field in IDENTITY_FIELDS if field != "block") and not char_key:
+            continue
+        groups.setdefault(_identity_signature(slot), []).append(slot)
+    clones = []
+    for members in groups.values():
+        if len(members) > 1:
+            first = members[0]
+            clones.append({
+                "identity": {f: first.get(f) for f in IDENTITY_FIELDS if first.get(f) not in (None, "", [])},
+                "asset_ids": [str(m.get("asset_id", f"#{i}")) for i, m in enumerate(members)],
+                "expressions": [next((m.get(f) for f in EXPRESSION_FIELDS if m.get(f)), None) for m in members],
+            })
+    return clones
+
+
+def detect_expression_clones(slots: list[dict]) -> list[dict]:
+    """Groups of slots that differ only by emotion or expression; every such clone is forbidden."""
+    return _detect_clones(slots, require_character=False)
+
+
 def lint_expression_clones(assets: list[dict]) -> dict:
     """A clone is two character cuts that share character, outfit, action, camera and location.
 
     Changing only the expression (or nothing) does not make a new cut; every cut must change state.
     """
-    groups: dict[tuple, list[str]] = {}
-    for asset in assets:
-        if not isinstance(asset, dict):
-            continue
-        character = _norm_field(asset, "char_id", "character", "base_prompt")
-        if not character or asset.get("composition") in {"empty_location", "location", "prop", "empty"}:
-            continue
-        signature = (character, _norm_field(asset, "outfit", "costume"), _norm_field(asset, "action", "pose"),
-                     _norm_field(asset, "camera", "composition", "shot"),
-                     _norm_field(asset, "location_id", "background", "bg"))
-        groups.setdefault(signature, []).append(str(asset.get("asset_id", "?")))
-    clones = [ids for ids in groups.values() if len(ids) > 1]
+    clones = [group["asset_ids"] for group in _detect_clones(assets, require_character=True)]
     count = sum(len(ids) - 1 for ids in clones)
     return {"ok": count == 0, "expression_clone_count": count, "clone_groups": clones}
+
+
+def _block_share_drift(blocks: list[str | None], targets: dict[str, float], tolerance: float,
+                       *, denominator: int | None = None) -> tuple[Counter, dict, dict, dict]:
+    counts: Counter = Counter(b for b in blocks if b in targets)
+    total = denominator if denominator is not None else sum(counts.values())
+    share = {b: round(counts[b] / total, 4) if total else 0.0 for b in targets}
+    drift = {b: round(share[b] - float(targets[b]), 4) for b in targets}
+    off = {b: v for b, v in drift.items() if abs(v) > tolerance + 1e-9}
+    return counts, share, drift, off
 
 
 def audit_three_block_matrix(assets: list[dict], policy: dict | None = None) -> dict:
     """Three-block mix: A ~65% state-change dense, B ~20% narrative turns, C ~15% stage/prop inserts."""
     targets, tolerance = block_policy(policy)
-    blocks = [str(a.get("block", "")).upper() for a in assets if isinstance(a, dict)]
+    raw = [a for a in assets if isinstance(a, dict)]
+    blocks = [_slot_block(a) for a in raw]
     warnings = []
-    unknown = [b for b in blocks if b not in targets]
+    unknown = [b for b in blocks if b is None]
     if unknown:
         warnings.append(f"{len(unknown)} assets lack block A/B/C")
-    total = len(blocks) or 1
-    share = {b: round(blocks.count(b) / total, 4) for b in targets}
-    for block, target in targets.items():
-        if abs(round(share[block] - target, 4)) > tolerance + 1e-9:
-            warnings.append(f"block {block} share {share[block]:.0%} is outside {target:.0%}±{tolerance:.0%}")
+    _, share, _, off = _block_share_drift(blocks, targets, tolerance, denominator=len(raw) or 1)
+    for block in off:
+        warnings.append(f"block {block} share {share[block]:.0%} is outside {targets[block]:.0%}±{tolerance:.0%}")
     return {"share": share, "tolerance": tolerance, "warnings": warnings}
+
+
+def audit_visual_matrix_3block(slots: list[dict], policy: dict | None = None,
+                               first_batch_report: dict | None = None) -> dict:
+    """Zero expression clones, the A/B/C state-change mix (within the policy tolerance) and the first-batch canary gate."""
+    pol = rig.deep_merge(DEFAULT_VISUAL_POLICY, policy or {})
+    errors: list[str] = []
+    warnings: list[str] = []
+    slots = [s for s in slots or [] if isinstance(s, dict)]
+    blocks: list[str | None] = []
+    for index, slot in enumerate(slots, 1):
+        label = slot.get("asset_id", f"#{index}")
+        block = _slot_block(slot)
+        if block is None:
+            errors.append(f"{label}: block은 A/B/C 중 하나여야 합니다.")
+            continue
+        blocks.append(block)
+        if block == "A":
+            missing = [axis for axis in BLOCK_A_AXES if not str(slot.get(axis, "")).strip()]
+            if missing:
+                errors.append(f"{label}: Block A 상태변화 밀집 축 누락 {missing}.")
+        elif block == "B":
+            if not (slot.get("narrative_turn") is True or int(slot.get("cast_count") or 0) >= 2 or slot.get("prop_handoff")):
+                errors.append(f"{label}: Block B는 서사 전환·2P·소품 인계 중 하나가 필요합니다.")
+        else:
+            slot_kind = slot.get("slot_kind") or slot.get("kind")
+            if slot_kind not in (BLOCK_C_KINDS | {"banner"}) or (int(slot.get("cast_count") or 0) > 0
+                                                                 and slot.get("anatomy_risk") != "none"):
+                errors.append(f"{label}: Block C는 무대 배너·소품/충격 인서트(해부 위험 0)만 허용합니다.")
+    targets, tolerance = block_policy(pol)
+    counts, share, _, _ = _block_share_drift(blocks, targets, tolerance)
+    total = sum(counts.values())
+    ratios = {BLOCK_KEYS[b]: share[b] for b in BLOCK_KEYS}
+    drift = {BLOCK_KEYS[b]: round(share[b] - float(pol["block_ratios"][BLOCK_KEYS[b]]), 4) for b in BLOCK_KEYS}
+    off = {key: value for key, value in drift.items() if abs(value) > tolerance + 1e-9}
+    if off:
+        (errors if total >= int(pol["first_batch_min_cuts"]) else warnings).append(f"3블록 비율 이탈 (허용 ±{tolerance}): {off}.")
+    clones = detect_expression_clones(slots)
+    clone_count = sum(len(group["asset_ids"]) - 1 for group in clones)
+    if pol["zero_expression_clones"] and clone_count:
+        errors.append(f"표정 클론 {clone_count}장: " + "; ".join(", ".join(g["asset_ids"]) for g in clones[:3]) + ".")
+    first = [s for s in slots if s.get("batch") == 1 or s.get("first_batch") is True]
+    later = [s for s in slots if isinstance(s.get("batch"), int) and s["batch"] >= 2]
+    cap = int(pol["first_batch_canary_cap"])
+    if len(first) > cap:
+        errors.append(f"첫 배치 {len(first)}컷: 카나리 상한 {cap} 초과.")
+    elif first and len(first) < int(pol["first_batch_min_cuts"]):
+        warnings.append(f"첫 배치 {len(first)}컷: 수율 판정 하한 {pol['first_batch_min_cuts']}컷 미만.")
+    report = first_batch_report or {}
+    batch_yield = report.get("yield")
+    if batch_yield is None and report.get("cuts"):
+        batch_yield = report.get("passed", 0) / report["cuts"]
+    gate_open = report.get("approved") is True and batch_yield is not None and batch_yield >= float(pol["first_batch_min_yield"])
+    if later and not gate_open:
+        errors.append("첫 배치 수율·GPU-sec 게이트 승인 전 확장 배치 금지.")
+    return {
+        "ok": not errors, "errors": errors, "warnings": warnings,
+        "metrics": {"total": total, "blocks": {BLOCK_KEYS[b]: counts[b] for b in BLOCK_KEYS}, "ratios": ratios,
+                    "ratio_drift": drift, "expression_clone_count": clone_count, "expression_clones": clones,
+                    "first_batch_cuts": len(first), "expansion_cuts": len(later), "first_batch_yield": batch_yield,
+                    "first_batch_gpu_sec_per_passed_cut": report.get("gpu_sec_per_passed_cut"),
+                    "first_batch_gate_open": gate_open},
+    }
 
 
 def lint_scene(*, tags: str = "", prose: str = "", canonicalize: bool = False, shot_kind: str = "1p",
@@ -1100,7 +1238,7 @@ def _emit(result: Any, out: str | None) -> None:
     text = json.dumps(result, ensure_ascii=False, indent=2)
     print(text)
     if out:
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
 
 
 def _input_error(message: str, out: str | None = None) -> int:
@@ -1167,22 +1305,10 @@ def _cmd_prompt_lint(args) -> int:
     return 0 if res["ok"] else 1
 
 
-def _environment(profile: dict, check_hash: bool) -> dict:
-    """Drift between this install and the setup the profile's constants were measured on (fail-soft)."""
-    from misen import scene_env, studio_graph
-
-    try:
-        return scene_env.environment_drift(profile, comfy_root=studio_graph.resolve_comfy_root(),
-                                           models=studio_graph.models_roots(), check_hash=check_hash)
-    except Exception as exc:
-        return {"status": "unknown", "warnings": [f"environment check skipped: {exc}"]}
-
-
 def _cmd_template_show(args) -> int:
     try:
         registry = rig.load_templates()
         result: dict[str, Any] = {"ok": True, "summary": profile_summary(args.template, registry)}
-        result["environment"] = _environment(resolve_profile(args.template, registry), args.check_hash)
         if args.full:
             result["profile"] = resolve_profile(args.template, registry)
     except (ProfileError, rig.RigError) as exc:
@@ -1264,7 +1390,7 @@ def register(cli) -> None:
     lint.add_argument("--extra-pos", dest="extra", default="")
     lint.add_argument("--kind", choices=("cover", "card", "ending", "cut"), default="cut")
     lint.add_argument("--state", default="")
-    lint.add_argument("--spec", "--v5", dest="spec", action="store_true",
+    lint.add_argument("--spec", dest="spec", action="store_true",
                       help="adult appearance gate on every cut and positive finger-count bait as an error")
     lint.add_argument("--identity-lock", default="", help="character identity lock JSON")
     lint.add_argument("--char-id", default="", help="character key inside --identity-lock")
@@ -1283,8 +1409,6 @@ def register(cli) -> None:
     show = command("template-show", _cmd_template_show, "one template's sampler, guards, QA and rights summary")
     show.add_argument("template")
     show.add_argument("--full", action="store_true", help="also print the whole profile JSON")
-    show.add_argument("--check-hash", action="store_true",
-                      help="also hash the base checkpoint when the profile records base_checkpoint_sha256 (slow)")
 
     command("template-validate", _cmd_template_validate, "validate every template profile and required template ids")
 

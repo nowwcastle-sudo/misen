@@ -12,7 +12,6 @@ shown as its first two characters, its length and a short SHA-256.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -23,6 +22,12 @@ import unicodedata
 import zlib
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from misen import core_io
 
 EXIT_CLEAN, EXIT_HITS, EXIT_INPUT = 0, 1, 2
 DENYLIST_SCHEMA = "misen_leak_denylist/1"
@@ -46,10 +51,6 @@ SENSITIVE_BASENAME_RE = re.compile(
     r"^(?:\.env(?!\.(?:example|sample|template)$)(?:\..*)?|.*\.(?:pem|p12|pfx|key)|id_(?:rsa|ed25519|ecdsa|dsa)"
     r"(?!\.pub)(?:\..*)?|rig_pointer\.json|credentials\.json|settings\.local\.json)$", re.I)
 SENSITIVE_SEGMENTS = (".misen-vault",)
-
-
-def _frag(*parts: str) -> str:
-    return "".join(parts)
 
 
 def _placeholder_name(name: str) -> bool:
@@ -104,27 +105,19 @@ RULES: tuple[tuple[str, re.Pattern, Allow | None], ...] = (
     ("unc_path", re.compile(r"(?<![\w\\])\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$.-]+"), None),
     ("unix_home_path", re.compile(r"(?<![\w./~:-])/(?:home|Users)/(?P<name>[A-Za-z0-9._-]+)"), _allow_unix_user),
     ("wsl_drive_path", re.compile(r"(?<![\w./~:-])/mnt/[a-z]/[A-Za-z0-9_.$-]+"), None),
-    ("email_address", re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w-])"),
-     _allow_email),
+    ("email_address", core_io.EMAIL_RE, _allow_email),
     ("uuid_like_id", re.compile(r"(?<![0-9A-Za-z-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                                 r"[0-9a-fA-F]{12}(?![0-9A-Za-z-])"), _allow_uuid),
     ("hex32_page_id", re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32}(?![0-9A-Za-z])"), _allow_hex32),
     ("private_ip", re.compile(r"(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}"
                               r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
                               r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![\d.]*\d)"), None),
-    ("api_key_or_token", re.compile("|".join([
-        r"\bsk-[A-Za-z0-9_-]{20,}", r"\bgh[pousr]_[A-Za-z0-9]{30,}", r"\bgithub_pat_[A-Za-z0-9_]{30,}",
-        r"\bAKIA[0-9A-Z]{16}\b", r"\bAIza[0-9A-Za-z_-]{35}\b", r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-        r"\bhf_[A-Za-z0-9]{30,}", r"\bntn_[A-Za-z0-9]{20,}", r"\bsecret_[A-Za-z0-9]{30,}",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        _frag("-----BEGIN ", r"[A-Z ]*", "PRIVATE KEY", "-----"),
-    ])), None),
-    ("credential_assignment", re.compile(
-        r"\b(?:api[_-]?key|secret|token|passwd|password|authorization|bearer)\b[\"']?\s*[:=]\s*[\"']?"
-        r"(?P<value>[A-Za-z0-9_\-./+=]{16,})", re.I), _allow_secret_value),
-    ("resident_registration_number", re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)"), None),
+    ("api_key_or_token", core_io.API_TOKEN_RE, None),
+    ("api_key_or_token", core_io.PRIVATE_KEY_RE, None),
+    ("credential_assignment", core_io.CREDENTIAL_ASSIGN_RE, _allow_secret_value),
+    ("resident_registration_number", core_io.RRN_RE, None),
 )
-RULE_NAMES = tuple(name for name, _, _ in RULES) + (
+RULE_NAMES = tuple(dict.fromkeys(name for name, _, _ in RULES)) + (
     "sensitive_filename", "denylist_literal", "denylist_regex", "denylist_path", "png_workflow_json",
     "png_generation_params", "png_unparseable", "commit_email", "oversize_text")
 
@@ -133,11 +126,7 @@ class InputError(Exception):
     """Bad arguments, an unreadable denylist, or a repository the gate cannot inspect."""
 
 
-def redact(value: str) -> str:
-    """First two characters (only when the value is long enough), the length and a short SHA-256."""
-    digest = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:8]
-    shown = value[:2] if len(value) >= 6 else ""
-    return f"{shown}*** (len={len(value)}, sha256:{digest})"
+redact = core_io.redact
 
 
 def _norm(text: str) -> str:
@@ -488,8 +477,7 @@ def run(args: argparse.Namespace) -> tuple[dict, int]:
 def emit(report: dict, out: str | None) -> None:
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
     sys.stdout.buffer.write((text + "\n").encode("utf-8"))
 
 

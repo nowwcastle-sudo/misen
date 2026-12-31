@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 
+from misen import core_io
+
 STANDARD_RESOLUTIONS = {(1440, 2160), (1536, 1024), (2304, 1536)}
 PASS_FILES = ("pass1_color_plate.png", "pass2_zdepth.png", "pass3_lineart.png", "pass4_object_id.png",
               "pass5_contact_ao.png")
@@ -51,12 +53,7 @@ class EngineConfigError(ValueError):
     """The 3D engine or its user-resource folder is missing or not allowed."""
 
 
-def sha256_file(path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+sha256_file = core_io.sha256_file
 
 
 def png_size(path) -> tuple[int, int]:
@@ -396,7 +393,7 @@ def write_stage_plate_manifest(camera_dir: Path, *, location_id: str, layout_rev
                      "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     manifest["binding_sha256"] = manifest_binding_digest(manifest)
     path = camera_dir / "stage_plate_manifest.json"
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    core_io.atomic_write_json(path, manifest, sort_keys=False)
     return path
 
 
@@ -463,8 +460,8 @@ def run_stage_build(spec_path, out_dir, *, engine_exe=None, anchor_2d_projection
 
     job["run_id"] = uuid4().hex
     job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / WORKER_FILE).write_bytes(worker_source())
-    (job_dir / "job.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    core_io.atomic_write_bytes(job_dir / WORKER_FILE, worker_source())
+    core_io.atomic_write_json(job_dir / "job.json", job, sort_keys=False)
     started = time.time() - 2.0
     run = (runner or functools.partial(_run_engine, env_overrides=engine_env["overrides"]))(command, timeout_s)
     exit_verified = run["returncode"] == 0 and not run.get("timed_out") and not _pid_alive(run.get("pid"))
@@ -507,8 +504,7 @@ def run_stage_build(spec_path, out_dir, *, engine_exe=None, anchor_2d_projection
 def _emit(result: dict, report_path: Path | None) -> None:
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if report_path:
-        Path(report_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(report_path).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(report_path, text + "\n")
     print(text)
 
 

@@ -5,7 +5,7 @@ description: Generate, QA, add title and speech-bubble lettering to, and deliver
 
 # misen-scene
 
-Needs the misen plugin package (exit 2 prints fix) and ComfyUI; `scene preflight` checks `safe_flags` (bans `fp16_accumulation`) and loopback.
+Needs the misen plugin package (exit 2 prints fix) and ComfyUI; `scene preflight` checks `safe_flags` (bans `fp16_accumulation`) and loopback (`http`/`https` only).
 Run `python "<skill_dir>/scripts/misen.py" scene <command>` (JSON; flags: `references/commands.md`).
 
 ## Terms (defined here only)
@@ -14,7 +14,7 @@ Run `python "<skill_dir>/scripts/misen.py" scene <command>` (JSON; flags: `refer
 - Track A: public growth. Track B: original unreleased. external_novel_webtoon: external serial.
 - gate_a: cover + first 16 cuts; gate_b: rest, opens after gate_a passes.
 - Stage-0: 6 owner-approved cuts of one template, the QA baseline.
-- Signed plate: 3D background hash-bound to its stage manifest.
+- Signed plate: optional 3D background hash-bound to its stage manifest.
 - Five spots, 2.5x: fingers; wrists/elbows; feet at lower edge; neck/shoulders/face; arms in same-colour cloth.
 
 ## Before touching anything
@@ -36,11 +36,11 @@ Run `python "<skill_dir>/scripts/misen.py" scene <command>` (JSON; flags: `refer
 | Character drift | `prompt-lint --identity-lock` | `consistency.md` |
 | Graph conflicts, custom nodes | `guard` | `graph-guards.md` |
 | LoRA, font or asset rights | `template-rights` | `rights-and-licensing.md` |
-| Character onto signed plate | `composite` | `compositing.md` |
+| Character onto plate | `composite` | `compositing.md` |
 | Broken hand | `inpaint-check` | `hands-inpaint.md` |
-| QA, baseline, judges | `qa` | `qa.md` |
+| QA, baseline, lightbox (`--embed` opt-in) | `qa` | `qa.md` |
 | Title (`--preset`/`--badge`/`--font-role`), WebP | `typeset`, `encode-webp` | `typesetting-and-delivery.md` |
-| Render, batch, GPU, training | `plan`, `studio`, `colab` | `colab-and-batch.md` |
+| Render, batch, optional GPU/training | `plan`, `studio`, `colab` | `colab-and-batch.md` |
 
 Load only the row's file (plus `commands.md` for lookups); do NOT load others.
 
@@ -50,14 +50,14 @@ Load only the row's file (plus `commands.md` for lookups); do NOT load others.
 - Same pose fails 3 seeds: change pose (`hands-inpaint.md`).
 - Only hands wrong, rest >= 4/5: one inpaint, then `inpaint-check` (`hands-inpaint.md`).
 - Face/outfit drifts: identity lock (`consistency.md`).
-- Background drifts: composite on signed plate (`compositing.md`).
+- Background drifts: composite onto signed plate (`compositing.md`).
 - Soft template fails sharpness: relative baseline (`qa.md`).
 - Same cause fixed twice, still failing: stop that method.
 
 ## Example
 
-~~~
-python "<skill_dir>/scripts/misen.py" scene qa --image out/cut_07.png --kind card --gate-1a --relative-baseline stage0/baseline.json
+~~~text
+python "<skill_dir>/scripts/misen.py" scene qa --image out/cut_07.png --kind card --gate-1a --relative-baseline stage0/baseline.json --lightbox-out out/qa/box.html
 ~~~
 
 Exit 0 pass, 1 defect, 2 input error, 3 pending evidence or no ComfyUI.
@@ -67,6 +67,6 @@ Exit 0 pass, 1 defect, 2 input error, 3 pending evidence or no ComfyUI.
 - Send Track B or unreleased art to external models or edit tools.
 - Inpaint a cut twice: second pass redraws first patch and fails `inpaint-check`.
 - Restate appearance beside a reference lock: text fights the reference.
-- Count judge PASS or your own look as approval: owner approves.
+- Count your own look as approval: owner approves (`author: "owner"`).
 - Let a diffusion model draw lettering or overwrite a master with `typeset`.
 - Skip Colab dry run, billing approval or time cap: charges are irreversible.

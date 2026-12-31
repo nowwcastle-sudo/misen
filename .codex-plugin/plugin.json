@@ -1,7 +1,7 @@
 {
   "name": "misen",
   "version": "1.1.0",
-  "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature.",
+  "description": "Mise-en-scene studio: Korean prose craft, interactive story-chat compilation, canon vault, and scene art production.",
   "author": {
     "name": "misen contributors"
   },
@@ -11,14 +11,13 @@
     "prose",
     "scene",
     "canon",
-    "gate",
-    "ledger"
+    "story-chat"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "misen",
-    "shortDescription": "Gated prose and scene art studio",
-    "longDescription": "Plan, write and judge long-form fiction and staged scene art through sealed contracts, deterministic checks, blind read-only judging and a hash-chained ledger.",
+    "shortDescription": "Korean prose and scene art studio",
+    "longDescription": "Plan, write, check, and compile long-form fiction, interactive story-chat packages, and scene art through a local-first Python CLI and three agent skills.",
     "developerName": "misen contributors",
     "category": "Productivity",
     "capabilities": [

@@ -8,7 +8,7 @@ Use `mode: "crack_direct"` for interactive story-chat works authored directly fr
 
 Keep all three files UTF-8 Markdown with headings (`#` to `####`), bullet `key: value` pairs, or pipe tables:
 
-1. `RULES.md`: world rules, tone, safety preset, taboo lines, optional `narrative_structure` and `commercial_archetype`, and ledger tokens.
+1. `RULES.md`: world rules, tone, safety preset, taboo lines, optional `narrative_structure`, and ledger tokens.
 2. `CHARACTERS.md`: cast roster with speech levels, flaws, masks/leaks, external levers, and optional aliases.
 3. `SETTING_DICT.md`: five required modern story-chat sections (English keys or Korean headings accepted):
    - `address_rules` (`호칭`, `호칭규칙`, `호칭존댓말`): exact call-names and speech-level boundaries.
@@ -31,34 +31,26 @@ Optional `narrative_structure` selector (validated against `scene_cards.schema.j
 
 Optional scene properties in `scene_cards/1`: `present_cast` (string list), `climax` (boolean), `interlocking_trigger` (string).
 
-In `project_manifest.schema.json`, `nlm_vault` and `stage_locations` are optional only when `mode == "crack_direct"`; `novel` and `dual` remain strict.
+In `project_manifest.schema.json`, `stage_locations` is optional on every mode and `nlm_vault` is optional when `mode == "crack_direct"`; `novel` and `dual` require `nlm_vault`.
 
-## 3. Commercial archetypes and platform limits
+## 3. Platform limits
 
-Configured in `misen/profiles/targets/crack_platform.json` under `ops_gates.commercial_archetypes`:
-
-| Archetype | First payoff | Session floor | Extra rule |
-|---|---:|---:|---|
-| `target_desire` | <= 3 turns | >= 80 turns | sustained multi-beat progression |
-| `dopamine_snack` | <= 1 turn | >= 15 turns | immediate hook and payoff |
-| `snack_entry_target_core` | <= 3 turns | >= 80 turns | `zero_invented_proper_nouns: true` |
-
-Platform prompt caps are measured in **UTF-16 code units** (`utf16_len()`):
+Platform prompt caps in `misen/profiles/targets/crack_platform.json` are measured in **UTF-16 code units** (`utf16_len()`):
 - `prompt_max_utf16`: `5000` (HARD error in `preflight` and `spec_report`).
 - `spec_house_limits.custom_template_chars`: `5000`, `template_warn_chars`: `4250` (`min_headroom_ratio: 0.15`).
-- `front_door_title` caps read dynamically from `ops_gates.front_door_title` (`male_sim_max_chars: 15`, `female_min_chars: 6`, `female_max_chars: 20`, `allowed_punctuation: ":·-()?!,~'"`).
+- Run `misen crack explain-thresholds` to inspect all live platform caps.
 
 ## 4. Hook tournament (`crack hook-audit`)
 
-Pool at least `30` candidate titles (`ops_gates.hook_tournament.candidate_pool_min`) before choosing a cover title. `hook-audit` checks:
+Pool candidate titles before choosing a cover title. `hook-audit` checks:
 - Minimum pool size (`--min-candidates` overrides).
-- Target UTF-16 length cap and allowed punctuation from `ops_gates.front_door_title`.
+- Target UTF-16 length cap and allowed punctuation.
 - Abstract cliché stems (`야간`, `심야`, `여명`, `잔향`, `기억의`, `비밀의`, `운명의`, `영원의`, `심연의`) plus optional `--ban-list`.
 - Concrete hook signals (digits, `?`/`!`/`~`, everyday roles, concrete reversals/locations).
 
-```
-misen crack hook-audit --titles-file titles.txt --target 남성향 --ban-list extra.txt
-misen crack hook-audit --spec work_spec.json --strict
+```text
+python "<skill_dir>/scripts/misen.py" crack hook-audit --titles-file titles.txt --target 남성향 --ban-list extra.txt
+python "<skill_dir>/scripts/misen.py" crack hook-audit --spec work_spec.json --strict
 ```
 
 ## 5. Invariants and `SKIP_BY_MODE`
@@ -75,11 +67,14 @@ Novel-to-chat transplant checks are recorded explicitly as `{"status": "SKIP_BY_
 - `I6_disaster_dilemma_levers`
 - `I8_decision_fork_unscripted`
 
+`misen prose cards` on `crack_direct` evaluates `M4.present_cast_types`, `M2.interlocking_order`, and optional `M3.stage_continuity`.
+
 ## 6. CLI
 
-```
-misen crack compile-direct --work-dir <dir> [--crack crack_package.json] --out work_spec.json [--report report.json] [--strict]
-misen crack hook-audit [--titles-file titles.txt | --spec work_spec.json] [--target 남성향|여성향] [--ban-list ...] [--min-candidates N] [--strict]
+```text
+python "<skill_dir>/scripts/misen.py" crack compile-direct --work-dir <dir> [--crack crack_package.json] --out work_spec.json [--report report.json] [--strict]
+python "<skill_dir>/scripts/misen.py" crack hook-audit [--titles-file titles.txt | --spec work_spec.json] [--target 남성향|여성향] [--ban-list ...] [--min-candidates N] [--strict]
+python "<skill_dir>/scripts/misen.py" crack simulate --spec work_spec.json [--start <id>] [--turns 8] [--driver deterministic|script.json] [--strict]
 ```
 
 Exit 0 pass, 1 defect, 2 input error. For `dual` / `crack_compile` projects backed by a novel manuscript, follow `dual-compile-and-crack.md`.

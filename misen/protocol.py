@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from misen import rig
+from misen import core_io, rig
 
 ROLES = ("showrunner", "canon-architect", "prose-author", "visual-artisan", "prose-critic", "visual-judge")
 AGENT_ROLES = tuple(role for role in ROLES if role != "showrunner")
@@ -92,7 +92,7 @@ def write_agents(root: Path | str | None = None) -> list[Path]:
     written = []
     for role in AGENT_ROLES:
         target = folder / f"{role}.md"
-        target.write_bytes(generate_agent(role).encode("utf-8"))
+        core_io.atomic_write_bytes(target, generate_agent(role).encode("utf-8"))
         written.append(target)
     return written
 

@@ -5,8 +5,8 @@ A work with no picked template starts here, before Stage-0 and before any batch.
 ## Shortlist
 
 1. `scene template-validate` lists every profile id on this machine (shipped and private rig).
-2. For each plausible id: `scene template-show <id>` (look, base checkpoint, speed, drift) and `scene template-rights --template <id> --release-track <track>`.
-3. Drop a template that is blocked for the work's release track, whose base checkpoint is not installed (`scene preflight --template-profile <id>`), or whose `environment.status` is `drift` and untested.
+2. For each plausible id: `scene template-show <id>` (look, base checkpoint, speed) and `scene template-rights --template <id> --release-track <track>`.
+3. Drop a template that is blocked for the work's release track or whose base checkpoint is not installed (`scene preflight --template-profile <id>`).
 4. Keep 3 (at least 2, at most 4) that differ from each other in a way a reader sees at 360 px: line weight, colour key, rendering (flat, painterly, semi-real). Choose for the work's genre, time of day and target. Write one plain sentence per candidate on why it could fit.
 
 Fewer than 2 survive: say which were dropped and why, then render the survivor and ask the owner whether to go on with it or install another base.
@@ -23,8 +23,8 @@ Hold fixed across candidates: character tags, outfit, action, camera, aspect, pr
 
 Rendering:
 1. Copy the work's `work_spec.json` to `style_audition/work_spec.json` and replace `media_matrix.cuts` with one entry per candidate and cut: `asset_id` `<template id>_c1`, `template`, `seed`, and the shared prompt fields. Leave the work's own spec untouched.
-2. `crack preflight --spec style_audition/work_spec.json --compile style_audition/compiled` writes `matrix_plan.json`.
-3. `scene plan --plan style_audition/compiled/matrix_plan.json --phase gate_a`, then `scene studio` with the same arguments.
+2. `python "<skill_dir>/scripts/misen.py" crack preflight --spec style_audition/work_spec.json --compile style_audition/compiled` writes `matrix_plan.json`.
+3. `python "<skill_dir>/scripts/misen.py" scene plan --plan style_audition/compiled/matrix_plan.json --phase gate_a`, then `scene studio` with the same arguments.
 4. Look at every sample at 2.5x on the five spots. Reroll a sample with a broken hand or face once, with a new seed applied to all candidates; a defect must not decide the vote.
 
 Cost: 2 cuts times 3 candidates is 6 local renders. Say the count and the measured seconds per cut before rendering more.

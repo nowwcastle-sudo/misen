@@ -12,7 +12,7 @@ Exit 0 pass, 1 defect or blocked, 2 input error. Exit 3 exists only for `qa` (Ga
 | `preflight` | `[--url] [--comfy-root] [--models-root] [--template-profile]` | `colab-and-batch.md` |
 | `canon` | `--tags`; `[--prose] [--shot-kind 1p\|2p\|empty_3d] [--template-profile] [--character-tag] [--weight-policy clamp\|error]` | `anima-prompts.md` |
 | `prompt-lint` | `--character --costume --background` (not needed with `--forbid-expression-clones --plan` alone); `[--canonicalize] [--identity-lock --char-id --outfit] [--release-track --asset-manifest]` | `anima-prompts.md`, `consistency.md` |
-| `template-show` | `<template>`; `[--full] [--check-hash]` | `anima-prompts.md` |
+| `template-show` | `<template>`; `[--full]` | `anima-prompts.md` |
 | `template-validate` | none | `anima-prompts.md` |
 | `template-rights` | `--template --release-track`; `[--asset-manifest]` | `rights-and-licensing.md` |
 | `template-audit-licenses` | `[--models-root] [names ...]` | `rights-and-licensing.md` |
@@ -22,12 +22,12 @@ Exit 0 pass, 1 defect or blocked, 2 input error. Exit 3 exists only for `qa` (Ga
 | `colab` | `--task`; dry run by default; live needs `--live --billing-approved --max-compute-units --max-wall-minutes` | `colab-and-batch.md` |
 | `composite` | `--plate --character --mask --out`; `[--stage-manifest --object-id --foreground-color --contact-ao]` | `compositing.md` |
 | `inpaint-check` | `--original --result --mask`; `[--crop x0,y0,x1,y1] [--passes]` | `hands-inpaint.md` |
-| `qa` | one of `--image`, `--batch-dir`, `--calibrate`; `[--kind] [--gate-1a --relative-baseline --anatomy-boxes --holistic-verdict]` | `qa.md` |
+| `qa` | one of `--image`, `--batch-dir`, `--calibrate`; `[--kind] [--gate-1a --relative-baseline --anatomy-boxes --holistic-verdict --lightbox-out --embed]` | `qa.md` |
 | `typeset` | `--image --title --out [--size WxH]`, or `--plan --phase` | `typesetting-and-delivery.md` |
 | `encode-webp` | `--input --out`; `[--require-lossless] [--max-bytes]` | `typesetting-and-delivery.md` |
-| `stage` | renders the 3D room plates | sibling skill misen-canon |
+| `stage` | optional 3D room plates | sibling skill `misen-canon` |
 
-Outside `scene`: `contract seal`, `submit` and `judge run` (the judge chain, `qa.md`; `submit` exits 3 for a quarantined beat); `rig show` (Ring 1 settings and the visual python).
+Outside `scene`: `project init|status|approve` and `release` (`misen-prose`); `rig show` and `rig doctor` (Ring 1 settings and the visual python).
 
 ## Node and model terms
 

@@ -4,7 +4,7 @@
 
 `python "<skill_dir>/scripts/misen.py" scene canon|prompt-lint|template-show|template-validate ...`
 - Exit 0 pass, 1 lint error, 2 input error.
-- `scene template-show <template>` prints that profile's sampler, guards, QA mode, rights and `environment` (drift from the measured ComfyUI release and base checkpoint; `--check-hash` also hashes the base when the profile records `base_checkpoint_sha256`). `--full` prints the whole profile. Template numbers are never copied here: read them from `template-show`.
+- `scene template-show <template>` prints that profile's sampler, QA mode, rights, and pipeline recipes (`--full` prints the whole profile). Template numbers are never copied here: read them from `template-show`.
 - `scene template-validate` (no arguments) checks every profile and required id after a profile is added; a template id must appear in both the profile and its rights record.
 - Gate: tag overflow is an error; the total including prefixes is a warning.
 
@@ -12,7 +12,7 @@
 
 ### How the Anima text path behaves (not in the model card)
 
-Observed on the Anima preview checkpoints in 2026-12. When `environment.status` is `drift`, re-test with a same-seed A/B of one weighted tag.
+Observed on the Anima preview checkpoints in 2026-12:
 
 | Fact | Rule |
 |---|---|
@@ -61,9 +61,9 @@ Safety presets (`--safety`): `safe_clothed` (no exposure), `safe_alluring` (bold
 ### Pipeline modes and safe ComfyUI flags
 
 Template `pipelines` recipes in `template_profile.schema.json` support:
-- **`style_ref_mode="none"`**: omits SnapRef and does not require `style["refs"]`. Builds the model chain from either `unet_merged` or an unmerged `base_checkpoint` UNET plus `lora_stack`/`style_loras` (e.g. 5-LoRA stacks), and respects `stage2.unet` and `stage2.seed_offset`.
+- **`style_ref_mode="none"`**: omits SnapRef and does not require `style["refs"]`. Builds the model chain from either `unet_merged` or an unmerged `base_checkpoint` UNET plus `lora_stack`/`style_loras` (e.g. 5-LoRA stacks), and respects `stage2.unet` and `stage2.seed_offset`. `ANIMA_BASE` (`anima_base_clean.json`) includes a self-contained Ring 0 `"default"` pipeline so `scene plan` works standalone without Ring 1 overrides.
 - **`region_mode="set_area"` (2-Pass duo)**: replaces band masks with scaled `ConditioningSetArea` left/right positive conditioning (default `region_strength: 0.82`) for both Stage 1 (`compose`) and Stage 2 (`refine`). Guard 4 still blocks PixelDecoder x2 paired with multi-area conditioning.
-- **Safe ComfyUI launch flags**: `scene preflight` checks `/system_stats` `system.argv` and loopback hosts bypass proxies. `FORBIDDEN_COMFY_FLAGS` bans `fp16_accumulation` (`checks["safe_flags"]` fails when present); prefer safe flags (`--disable-dynamic-vram --use-ck-attention`).
+- **Safe ComfyUI launch flags**: `scene preflight` checks `/system_stats` `system.argv` via `http`/`https` (`file://` is blocked) and loopback hosts bypass proxies. `FORBIDDEN_COMFY_FLAGS` bans `fp16_accumulation` (`checks["safe_flags"]` fails when present); prefer safe flags (`--disable-dynamic-vram --use-ck-attention`).
 - **8 GB VRAM style-lock discipline**: On 8 GB GPUs prefer `weight_dtype="fp8_e4m3fn"` and the fp8 SnapRef adapter (`snapref_v2s_pre1_fp8.safetensors`) instead of dropping SnapRef entirely. Keep `STYLE_HEADER` byte-identical across solo and duo regional prompts, keep the `[tags]\n[English spatial prose]` 2-part format on every cut, and keep T5 inline weights `<= 1.35` (at most 3 tags `> 1.20`) so `@artist` style triggers are not drowned out.
 
 ### Template profiles
@@ -71,11 +71,10 @@ Template `pipelines` recipes in `template_profile.schema.json` support:
 - Pick one main template per work; mix only cover and event cuts within the same family, or line weight and skin sheen differ and the character stops reading as one person.
 - A profile is `calibrated` only after a same-template 6-cut Stage-0 baseline exists (first-run path: `references/qa.md`); `pending_live_ab` profiles stop relative QA at `pending_calibration`. Sibling-derived values are reference only.
 - Soft watercolor styles fail any fixed sharpness cutoff, so only relative QA applies. Styles with many baked-in LoRAs need a same-seed before/after for every extra LoRA. Already-merged styles go over-saturated when work LoRAs sum past about 0.75. Noir styles need a baseline that contains their shadows. A base without reference-adapter wiring cannot carry reference-based consistency.
-- Optional `measured_environment` in a profile (`comfyui_version`, `measured_at`, `base_checkpoint_bytes`, `base_checkpoint_sha256`) records what its numbers were measured on; `template-show` and `guard` compare it with this install.
 
 ### Four-family negative split (`build_family_negatives`)
 
-`negative_scene` carries headcount, hands, text and family style brakes; `quality_neg` is the pure quality axis passed to modulation guidance separately and must not be empty (an empty one falls back to wide CFG negatives). A CFG=1 pass skips unconditional guidance, so negatives do nothing there; compute effective CFG per pass.
+`negative_scene` carries headcount, hands, text and family style brakes; `quality_neg` is the pure quality axis passed separately and must not be empty (an empty one falls back to wide CFG negatives). A CFG=1 pass skips unconditional guidance, so negatives do nothing there; compute effective CFG per pass.
 
 ## NEVER
 

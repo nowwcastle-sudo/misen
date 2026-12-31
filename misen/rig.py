@@ -2,7 +2,7 @@
 
 Ring 0 is this package: generic profiles, schemas and strict default policies. Ring 1 is an optional private
 folder that holds machine paths, personal template profiles, rights overrides and integrations. It is found
-through ``$MISEN_HOME``, then ``~/.misen/rig_pointer.json``, then ``~/.misen`` when that folder has ``rig.json``.
+through ``$MISEN_HOME`` or ``~/.misen`` when that folder has ``rig.json``.
 
 Merge rules:
 - Lookup order for a value: CLI flag, environment variable, Ring 1, Ring 0.
@@ -14,21 +14,18 @@ Merge rules:
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import os
 import shutil
-import subprocess
-import sys
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from misen import core_io
+
 RIG_SCHEMA = "misen_rig/1"
-POINTER_SCHEMA = "misen_rig_pointer/1"
 RIG_FILE = "rig.json"
-POINTER_FILE = "rig_pointer.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "schema": RIG_SCHEMA,
@@ -39,7 +36,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "nlm": {"exe": None},
     "python": {"visual": None},
     "typeset": {"font_paths": {}},
-    "judge": {"runner": "claude", "model": None, "max_judge_calls_per_beat": 6},
     "golden_corpus_dir": None,
     "required_template_ids": [],
 }
@@ -86,20 +82,9 @@ def read_resource_json(*parts: str) -> Any:
     return json.loads(read_resource_text(*parts))
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+sha256_bytes = core_io.sha256_bytes
+sha256_file = core_io.sha256_file
+canonical_json = core_io.canonical_json
 
 
 def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
@@ -188,16 +173,10 @@ def _read_json_file(path: Path) -> Any:
 
 
 def resolve_home(environ: Mapping[str, str] | None = None) -> tuple[Path | None, str]:
-    """Return the Ring 1 folder and how it was found (``env``, ``pointer``, ``default`` or ``none``)."""
+    """Return the Ring 1 folder and how it was found (``env``, ``default`` or ``none``)."""
     env = os.environ if environ is None else environ
     if env.get("MISEN_HOME"):
         return Path(env["MISEN_HOME"]).expanduser(), "env"
-    pointer = Path.home() / ".misen" / POINTER_FILE
-    if pointer.is_file():
-        data = _read_json_file(pointer)
-        if not isinstance(data, dict) or data.get("schema") != POINTER_SCHEMA or not data.get("rig_home"):
-            raise RigError(f"{pointer}: expected {{\"schema\": \"{POINTER_SCHEMA}\", \"rig_home\": ...}}")
-        return Path(data["rig_home"]).expanduser(), "pointer"
     fallback = Path.home() / ".misen"
     if (fallback / RIG_FILE).is_file():
         return fallback, "default"
@@ -244,7 +223,6 @@ class Rig:
             "nlm": (env.get("NLM_EXE"), self.get("nlm.exe"), shutil.which("nlm")),
             "claude": (env.get("MISEN_CLAUDE_EXE"), shutil.which("claude")),
             "codex": (env.get("MISEN_CODEX_EXE"), shutil.which("codex")),
-            "ssh_keygen": (env.get("MISEN_SSH_KEYGEN"), shutil.which("ssh-keygen")),
         }
         if name not in candidates:
             raise KeyError(f"unknown tool {name!r}")
@@ -409,7 +387,7 @@ def doctor(rig: Rig | None = None) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
     tools = {}
-    for name in ("visual_python", "comfy_python", "angelo", "blender", "nlm", "claude", "ssh_keygen"):
+    for name in ("visual_python", "comfy_python", "angelo", "blender", "nlm", "claude", "codex"):
         resolved = rig.tool(name)
         tools[name] = {"path": resolved, "exists": bool(resolved and Path(resolved).is_file())}
     templates: dict[str, Any] = {}
@@ -436,44 +414,13 @@ def doctor(rig: Rig | None = None) -> dict[str, Any]:
         if rig.active:
             warnings.append("Notion cleanup disabled: " + str(exc))
     if rig.active:
-        for name in ("visual_python", "angelo", "nlm"):
-            if rig.get({"visual_python": "python.visual", "angelo": "angelo.exe", "nlm": "nlm.exe"}[name]) \
-                    and not tools[name]["exists"]:
+        for name, key in (("visual_python", "python.visual"), ("comfy_python", "comfy.python"),
+                          ("angelo", "angelo.exe"), ("nlm", "nlm.exe")):
+            if rig.get(key) and not tools[name]["exists"]:
                 errors.append(f"{name} configured but not found: {tools[name]['path']}")
     return {"ok": not errors, "errors": errors, "warnings": warnings, "rig": rig.receipt(), "tools": tools,
             "templates": templates, "rights_policy_layers": policy_layers, "notion": notion,
             "leak_denylist": leak_denylist(rig) is not None, "golden_corpus_dir": rig.get("golden_corpus_dir")}
-
-
-def selftest(rig: Rig | None = None) -> dict[str, Any]:
-    """Run the Ring 1 personal regression suite in a child interpreter."""
-    rig = rig or load_rig()
-    tests = rig.path("tests")
-    if tests is None:
-        return {"ok": False, "errors": ["Ring 1 is inactive or has no tests/ folder"], "ran": 0}
-    python = rig.tool("visual_python") or sys.executable
-    root = str(Path(__file__).resolve().parents[1])
-    env = dict(os.environ, MISEN_HOME=str(rig.home), MISEN_ROOT=root, PYTHONIOENCODING="utf-8")
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
-    proc = subprocess.run([python, "-m", "unittest", "discover", "-s", str(tests), "-p", "test_*.py", "-v"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    summary = _unittest_summary(proc.stderr)
-    return {"ok": proc.returncode == 0 and summary["skipped"] == 0, "exit": proc.returncode, "python": python,
-            **summary, "tail": proc.stderr.strip().splitlines()[-15:]}
-
-
-def _unittest_summary(text: str) -> dict[str, int]:
-    import re
-
-    ran = re.search(r"^Ran (\d+) tests?", text, re.M)
-    counts = {"ran": int(ran.group(1)) if ran else 0, "failures": 0, "errors": 0, "skipped": 0}
-    status = re.search(r"^(?:OK|FAILED)(?: \((.*)\))?\s*$", text, re.M)
-    if status and status.group(1):
-        for part in status.group(1).split(","):
-            name, _, value = part.strip().partition("=")
-            if name in counts and value.isdigit():
-                counts[name] = int(value)
-    return counts
 
 
 def _emit(payload: Any, as_json: bool) -> None:
@@ -482,12 +429,6 @@ def _emit(payload: Any, as_json: bool) -> None:
 
 def _cmd_doctor(args) -> int:
     report = doctor()
-    _emit(report, args.json)
-    return 0 if report["ok"] else 1
-
-
-def _cmd_selftest(args) -> int:
-    report = selftest()
     _emit(report, args.json)
     return 0 if report["ok"] else 1
 
@@ -506,10 +447,9 @@ def _cmd_templates(args) -> int:
 
 
 def register(cli) -> None:
-    group = cli.group("rig", "Ring 0 + Ring 1 configuration: doctor, selftest, show, templates")
+    group = cli.group("rig", "Ring 0 + Ring 1 configuration: doctor, show, templates")
     for name, handler, help_text in (
         ("doctor", _cmd_doctor, "check paths, template registry, policies and Notion protection"),
-        ("selftest", _cmd_selftest, "run the Ring 1 personal regression suite"),
         ("show", _cmd_show, "print the merged configuration and its layers"),
         ("templates", _cmd_templates, "list template profiles and the ring that owns each"),
     ):

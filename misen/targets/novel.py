@@ -6,12 +6,12 @@ Marker comments are removed; ``sequel`` and ``novel_only`` content stays because
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import re
 
-from misen import gate
+from misen import core_io
+from misen import project_state
 from misen import prose_lint as pl
 
 NOVEL_EXCLUDED_SCOPES = frozenset({"crack_only"})
@@ -23,21 +23,25 @@ class LedgerMismatch(ValueError):
     """An approved ledger object no longer matches its recorded hash."""
 
 
+def _resolve_object_path(project: Path, raw_path: str | Path) -> Path:
+    base = project.resolve()
+    p = Path(raw_path)
+    rel: Path | str = p.resolve().relative_to(base) if p.is_absolute() and p.resolve().is_relative_to(base) else raw_path
+    return core_io.safe_resolve_under(base, rel, "object_path")
+
+
 def approved_scene_texts(project_dir: Path) -> dict[str, dict]:
-    """Approved prose per beat id, read through ``misen.gate.ledger_objects`` and checked against its sha256."""
-    project_dir = Path(project_dir)
+    """Approved prose per beat id, read through ``misen.project_state.approved_objects`` and checked against its sha256."""
+    project = Path(project_dir).resolve()
     texts: dict[str, dict] = {}
-    for entry in gate.ledger_objects(project_dir):
+    for entry in project_state.approved_objects(project):
         if entry.get("kind") != "prose":
             continue
-        path = Path(entry["object_path"])
-        if not path.is_absolute():
-            path = project_dir / path
-        data = path.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
+        path = _resolve_object_path(project, entry["object_path"])
+        digest = core_io.sha256_file(path)
         if digest != entry.get("sha256"):
             raise LedgerMismatch(f"{entry.get('beat_id')}: 승인 객체 해시 불일치 ({path.name})")
-        texts[str(entry["beat_id"])] = {"text": data.decode("utf-8-sig"), "sha256": digest, "source": "ledger"}
+        texts[str(entry["beat_id"])] = {"text": path.read_text(encoding="utf-8-sig"), "sha256": digest, "source": "ledger"}
     return texts
 
 
@@ -61,7 +65,7 @@ def file_scene_texts(scenes_dir: str | None, manuscripts: list[str] | None, scen
     for manuscript in manuscripts or []:
         raw = Path(manuscript).read_text(encoding="utf-8-sig")
         for sid, body in split_manuscript(raw).items():
-            texts[sid] = {"text": body, "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            texts[sid] = {"text": body, "sha256": core_io.sha256_bytes(body.encode("utf-8")),
                           "source": Path(manuscript).name}
     if scenes_dir:
         root = Path(scenes_dir)
@@ -70,8 +74,7 @@ def file_scene_texts(scenes_dir: str | None, manuscripts: list[str] | None, scen
         for sid in scene_ids:
             path = root / f"{sid}.md"
             if path.is_file():
-                data = path.read_bytes()
-                texts[sid] = {"text": data.decode("utf-8-sig"), "sha256": hashlib.sha256(data).hexdigest(),
+                texts[sid] = {"text": path.read_text(encoding="utf-8-sig"), "sha256": core_io.sha256_file(path),
                               "source": path.name}
     return texts
 
@@ -140,8 +143,7 @@ def _cmd_compile(args) -> int:
     report, markdown = compile_novel(cards, texts, args.title, Path(args.out).name)
     if markdown is not None:
         target = Path(args.out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8")
+        core_io.atomic_write_text(target, markdown)
         report["written"] = str(target)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 3
@@ -149,7 +151,7 @@ def _cmd_compile(args) -> int:
 
 def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | str) -> dict:
     """Compile ``release/novel/novel.md`` from approved prose objects in scene-card order."""
-    project, out = Path(project_dir), Path(out_dir)
+    project, out = Path(project_dir).resolve(), Path(out_dir)
     cards_path = project / "scene_cards.json"
     if not cards_path.is_file():
         return {"ok": False, "errors": ["scene_cards.json is missing from the project folder"]}
@@ -158,15 +160,14 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     for entry in objects:
         if entry.get("kind") != "prose":
             continue
-        path = Path(entry["object_path"])
-        data = (path if path.is_absolute() else project / path).read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        path = _resolve_object_path(project, entry["object_path"])
+        if core_io.sha256_file(path) != entry["sha256"]:
             return {"ok": False, "errors": [f"{entry['beat_id']}: approved object hash mismatch"]}
-        texts[str(entry["beat_id"])] = {"text": data.decode("utf-8-sig"), "sha256": entry["sha256"], "source": "ledger"}
+        texts[str(entry["beat_id"])] = {"text": path.read_text(encoding="utf-8-sig"),
+                                        "sha256": entry["sha256"], "source": "ledger"}
     report, markdown = compile_novel(cards, texts, None, "novel.md")
     if markdown is not None:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "novel.md").write_text(markdown, encoding="utf-8")
+        core_io.atomic_write_text(out / "novel.md", markdown)
     return report
 
 
