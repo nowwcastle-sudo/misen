@@ -95,6 +95,7 @@ class ThreeHostHooksAndOwnerStampTests(MisenTestCase):
         beat_file.parent.mkdir(parents=True, exist_ok=True)
         beat_file.write_text("등명실 창틀에 빗물이 고였다.\n", encoding="utf-8")
         project_state.approve_beat(proj, "S01", "prose", beat_file)
+        shutil.rmtree(proj / ".misen", ignore_errors=True)
 
         for host, cmd in cmds.items():
             is_agy = host == "antigravity"
