@@ -5,7 +5,7 @@
 | Id | Trigger | Deliverable shown | Stop rule |
 |---|---|---|---|
 | C1 | Cards locked, pre-draft | `BLUEPRINT.md` (`<= 4` questions + recommended defaults & change cost) | Always stop |
-| C2 | Drafts pass 4 passes + review | `novel compile --project . --out book_preview.md`, gate summary, open minors | Skipped only if owner said "run to the end" |
+| C2 | Drafts pass 4 passes + review | `novel compile --project . --cards <scene_cards.json> --out book_preview.md`, gate summary, minors | Skipped only if owner said "run to the end" |
 | C3 | Package exported, pre-batch | Front door, openings, cut list, rendered style samples (`style-audition.md`) | Always stop; owner picks style from images |
 | C4 | Pre-private registration | Exact `work_spec.json` text, triggers, `simulate` summary | Always stop |
 | C5 | Pre-publication / age sign-off | Owner-only commands with concrete paths (no `<...>` placeholders) | Owner executes |

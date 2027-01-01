@@ -692,7 +692,7 @@ def simulate_session(spec: dict, *, start_id: str | None = None, turns: int = 8,
                              final_stats=stat_vals, reachable_endings=reachable_endings, unreachable_endings=unreachable_endings)
     if base_dir is not None:
         project_state.record_telemetry(
-            base_dir, "crack_simulate", ok=report["ok"], turns=len(transcript), collision_count=len(collisions),
+            base_dir, "crack_simulate", readonly=True, ok=report["ok"], turns=len(transcript), collision_count=len(collisions),
             hard_fail_count=report["hard_fail_count"], warn_count=report["warn_count"],
             hard_fails=[g["id"] for g in gates if g["status"] == "FAIL"], warns=[g["id"] for g in gates if g["status"] == "WARN"])
     return report

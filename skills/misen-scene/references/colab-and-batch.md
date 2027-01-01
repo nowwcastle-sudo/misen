@@ -4,7 +4,7 @@
 python "<skill_dir>/scripts/misen.py" scene preflight [--url http://127.0.0.1:8188] [--template-profile <id>]
 python "<skill_dir>/scripts/misen.py" scene plan --plan matrix_plan.json --phase gate_a [--probe-server]
 python "<skill_dir>/scripts/misen.py" scene studio --plan matrix_plan.json --phase gate_a [--resume]
-python "<skill_dir>/scripts/misen.py" scene colab --task trellis2_glb|anima_lora_train|comfy_batch_farm
+python "<skill_dir>/scripts/misen.py" scene colab --task trellis2_glb|anima_lora_train|comfy_batch_farm --script <job.py>
 ```
 
 ## Local Batch Pipeline (`plan` -> `studio`)

@@ -1151,7 +1151,7 @@ class RepositoryScanTest(MisenTestCase):
             re.I,
         )
         total_narrative = total_non_blank = 0
-        for bucket in ("misen", "scripts", "skills", "tests"):
+        for bucket in ("misen", "scripts", "skills", "tests", "hooks"):
             for py_path in sorted((ROOT / bucket).rglob("*.py")):
                 if "__pycache__" in py_path.parts:
                     continue

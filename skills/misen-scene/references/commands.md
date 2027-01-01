@@ -13,7 +13,7 @@
 | `template-rights` / `template-audit-licenses` | `--template --release-track [--asset-manifest]` / `[--models-root]` | `rights-and-licensing.md` |
 | `guard` | `--graph --template-profile [--strict] [--allow-candidates] [--out]` | `graph-guards.md` |
 | `plan` / `studio` | `--plan --phase gate_a\|gate_b [--probe-server]` / `[--url --resume --qa-receipt]` | `colab-and-batch.md` |
-| `colab` | `--task [--live --billing-approved --max-compute-units --max-wall-minutes]` | `colab-and-batch.md` |
+| `colab` | `--task --script <job.py> [--live --billing-approved --max-compute-units --max-wall-minutes]` | `colab-and-batch.md` |
 | `composite` / `inpaint-check` | `--plate --character --mask --out` / `--original --result --mask [--crop]` | `compositing.md`, `hands-inpaint.md` |
 | `qa` | `--image\|--batch-dir\|--calibrate [--gate-1a --relative-baseline --anatomy-boxes --holistic-verdict --grid-out]` | `qa.md` |
 | `record-owner-verdict` | `--image --verdict PASS\|REJECT --summary ... [--out *.holistic.json]` (owner-only HMAC) | `qa.md` |

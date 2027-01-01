@@ -15,8 +15,8 @@ def _emit(payload: dict) -> int:
     return 0
 
 
-def _fast_allow(data: dict) -> dict:
-    is_agy = any(k in data for k in AGY_KEYS)
+def _fast_allow(data: dict, *, hint_agy: bool = False) -> dict:
+    is_agy = hint_agy or any(k in data for k in AGY_KEYS)
     if not is_agy:
         return {}
     event = data.get("hookEventName") or (
@@ -26,6 +26,9 @@ def _fast_allow(data: dict) -> dict:
 
 
 def main() -> int:
+    hint_agy = "--agy" in sys.argv or bool(os.environ.get("ANTIGRAVITY_AGENT"))
+    if os.environ.get("MISEN_DISABLE_HOOKS") == "1":
+        return _emit({"decision": "allow"} if hint_agy else {})
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
         data = json.loads(raw) if raw else {}
@@ -33,13 +36,11 @@ def main() -> int:
         return _emit({})
     if not isinstance(data, dict):
         return _emit({})
-    if os.environ.get("MISEN_DISABLE_HOOKS") == "1":
-        return _emit(_fast_allow(data))
     if data.get("continuationActive") is True or bool(data.get("stop_hook_active")):
-        return _emit(_fast_allow(data))
+        return _emit(_fast_allow(data, hint_agy=hint_agy))
     reason = data.get("terminationReason")
     if reason and reason != "NO_TOOL_CALL":
-        return _emit(_fast_allow(data))
+        return _emit(_fast_allow(data, hint_agy=hint_agy))
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -48,7 +49,7 @@ def main() -> int:
 
         return _emit(evaluate_hook(data))
     except Exception:
-        return _emit(_fast_allow(data))
+        return _emit(_fast_allow(data, hint_agy=hint_agy))
 
 
 if __name__ == "__main__":

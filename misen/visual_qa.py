@@ -46,7 +46,6 @@ CALIPER_TILE_OVERLAP = 0.1
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 SHEET_NAME_RE = re.compile(r"(?:body|detail|hand_detail)_sheet_\d+\.jpg|lightbox_grid\.jpg")
 AGENT_ENV_KEYS = ("ANTIGRAVITY_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "MISEN_AGENT_SESSION")
-STANDALONE_OWNER_KEY = b"misen-owner-verdict-hmac-v1"
 SAFE_POSE_ALTERNATIVES: dict[str, str] = {
     "folded_arms": "one hand on hip, other arm lowered",
     "both_hands_prop": "one hand supporting prop from underneath, other hand lowered",
@@ -98,6 +97,24 @@ def _owner_hmac_digest(key: bytes, cut_id: str, verdict: str, summary: str, bloc
     payload = {"cut_id": cut_id, "verdict": verdict, "summary": summary, "blockers": blockers, "minors": minors, "submission_sha256": submission_sha256}
     return "hmac-sha256:" + hmac.new(key, core_io.canonical_json(payload).encode("utf-8"), hashlib.sha256).hexdigest()
 
+def _resolve_owner_key(project_dir: Path | str | None, *, create: bool, strict_project: bool) -> bytes | None:
+    if (env_secret := os.environ.get("MISEN_OWNER_SECRET", "").strip()) and len(env_secret) >= 16:
+        return env_secret.encode("utf-8")
+    if (pkey := project_state.owner_verdict_key(project_dir, create=create)) is not None:
+        return pkey
+    if strict_project:
+        return None
+    import secrets
+    import tempfile
+    kfile = Path(tempfile.gettempdir()) / "misen-standalone-owner.key"
+    if kfile.is_file() and len(raw := kfile.read_text(encoding="utf-8").strip()) >= 32:
+        return raw.encode("ascii", "replace")
+    if not create:
+        return None
+    tok = secrets.token_hex(32)
+    core_io.atomic_write_text(kfile, tok + "\n")
+    return tok.encode("ascii")
+
 def stamp_owner_verdict(image_path: Path | str, *, verdict: str, summary: str, cut_id: str | None = None,
                         blockers: list | None = None, minors: list | None = None, project_dir: Path | str | None = None) -> dict:
     if any(os.environ.get(k) for k in AGENT_ENV_KEYS):
@@ -109,7 +126,11 @@ def stamp_owner_verdict(image_path: Path | str, *, verdict: str, summary: str, c
     if not str(summary).strip():
         raise ValueError("summary에 판정 사유가 필요합니다.")
     cid, blk, mnr, img_sha = cut_id or img.stem, list(blockers or []), list(minors or []), core_io.sha256_file(img)
-    key = project_state.owner_verdict_key(project_dir or img.parent, create=True) or STANDALONE_OWNER_KEY
+    target_dir = project_dir or img.parent
+    has_proj = project_state.find_project_root(target_dir) is not None
+    key = _resolve_owner_key(target_dir, create=True, strict_project=has_proj)
+    if key is None:
+        raise ValueError("소유자 서명 키를 생성하거나 읽을 수 없습니다.")
     stamp = _owner_hmac_digest(key, cid, decision, summary, blk, mnr, img_sha)
     return {"cut_id": cid, "verdict": decision, "summary": summary, "blockers": blk, "minors": mnr,
             "author": "owner", "submission_sha256": img_sha, "owner_stamp": stamp}
@@ -966,15 +987,19 @@ def check_holistic_verdict(verdict, cut_id: str, rubric: dict | None = None,
 
     stamp = verdict.get("owner_stamp")
     has_project = project_state.find_project_root(project_dir) is not None if project_dir is not None else False
+    strict_key = has_project or require_owner_stamp
     if author == "owner" and not errors:
         if stamp is not None:
             sub_sha = image_sha256 or str(verdict.get("submission_sha256") or "")
-            key = project_state.owner_verdict_key(project_dir, create=False) or STANDALONE_OWNER_KEY
+            key = _resolve_owner_key(project_dir, create=False, strict_project=strict_key)
             minors = verdict.get("minors") if isinstance(verdict.get("minors"), list) else []
-            expected = _owner_hmac_digest(key, cut_id, str(decision), str(summary), blockers, minors, sub_sha)
-            if not sub_sha or not hmac.compare_digest(str(stamp), expected):
-                errors.append("holistic verdict owner_stamp 서명 불일치(위조 또는 이미지 변경).")
-        elif require_owner_stamp or has_project:
+            if key is None:
+                errors.append("holistic verdict owner_stamp 검증 실패: 프로젝트 소유자 서명 키(.misen/owner_verdict.key)가 없습니다(위조 의심).")
+            else:
+                expected = _owner_hmac_digest(key, cut_id, str(decision), str(summary), blockers, minors, sub_sha)
+                if not sub_sha or not hmac.compare_digest(str(stamp), expected):
+                    errors.append("holistic verdict owner_stamp 서명 불일치(위조 또는 이미지 변경).")
+        elif strict_key:
             provenance = "hand_written"
 
     status = "fail" if errors else "owner_review" if provenance == "hand_written" else "pass"
@@ -1161,11 +1186,12 @@ def _cmd_qa(args) -> int:
                 args.lightbox_out = args.lightbox_out or args.image.parent / "qa" / f"{args.image.stem}_gate_1a_360.html"
                 grid_target = getattr(args, "grid_out", None) or args.lightbox_out.parent / "lightbox_grid.jpg"
                 res["lightbox_grid"] = str(build_coordinate_grid_overlay(args.image, grid_target))
-                if isinstance(holistic_data, dict) and holistic_data.get("verdict") in ("PASS", "REJECT"):
+                if isinstance(holistic_data, dict) and res.get("holistic", {}).get("stamped") is True and holistic_data.get("verdict") in ("PASS", "REJECT"):
                     blks = [str(b.get("category")) for b in (holistic_data.get("blockers") or []) if isinstance(b, dict) and b.get("category")]
                     project_state.record_telemetry(
                         args.image.parent,
                         "scene_qa",
+                        readonly=True,
                         beat_id=args.image.stem,
                         rel_path=args.image,
                         sha256_12=core_io.sha256_file(args.image)[:12],
@@ -1199,6 +1225,13 @@ def _cmd_qa(args) -> int:
                     _lightbox_items(args, res), args.lightbox_out, embed=args.embed))
     except (ValueError, OSError, struct.error, KeyError, TypeError) as exc:
         res = {"ok": False, "errors": [str(exc)], "warnings": [], "exit": 2}
+    if not res.get("ok") and "craft_remediation" not in res:
+        g1a = res.get("gate_1a") or {}
+        lead = "; ".join((res.get("errors") or g1a.get("pending") or ["visual QA defect"])[:2])
+        res["craft_remediation"] = (
+            f"Visual QA blocked ({lead}).\n"
+            "Inspect `lightbox_grid.jpg` at 1:1 for `[x0,y0,x1,y1]` boxes, re-render/inpaint once or swap pose, and have the owner run `misen scene record-owner-verdict`."
+        )
     text = json.dumps(res, ensure_ascii=False, indent=2)
     print(text)
     if args.out:

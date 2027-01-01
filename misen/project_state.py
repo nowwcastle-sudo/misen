@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import sys
@@ -110,8 +111,12 @@ def read_telemetry(project_dir: Path | str | None) -> list[dict[str, Any]]:
                 records.append(obj)
     return records
 
-def record_telemetry(project_dir: Path | str | None, event: str, **fields: Any) -> dict[str, Any] | None:
-    if (root := find_project_root(project_dir)) is None or (mdir := ensure_misen_dir(root, allow_create=True)) is None:
+def telemetry_suppressed() -> bool:
+    return os.environ.get("MISEN_RECORD_TELEMETRY") != "1" and (
+        os.environ.get("CI", "").strip().lower() in ("1", "true", "yes") or bool(os.environ.get("PYTEST_CURRENT_TEST")))
+
+def record_telemetry(project_dir: Path | str | None, event: str, *, readonly: bool = False, **fields: Any) -> dict[str, Any] | None:
+    if (readonly and telemetry_suppressed()) or (root := find_project_root(project_dir)) is None or (mdir := ensure_misen_dir(root, allow_create=not readonly)) is None:
         return None
     rec: dict[str, Any] = {"ts": _utc_now(), "event": core_io.validate_identifier(event, "event")}
     if isinstance(bid := fields.get("beat_id"), str) and core_io.IDENTIFIER_RE.fullmatch(bid):
@@ -139,9 +144,9 @@ def record_telemetry(project_dir: Path | str | None, event: str, **fields: Any) 
     core_io.atomic_write_text(mdir / TELEMETRY_FILE, "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in history))
     return rec
 
-def save_checked_snapshot(file_path: Path | str, text: str, *, beat_id: str | None = None) -> Path | None:
+def save_checked_snapshot(file_path: Path | str, text: str, *, beat_id: str | None = None, readonly: bool = False) -> Path | None:
     p = Path(file_path)
-    if (root := find_project_root(p)) is None or (mdir := ensure_misen_dir(root, allow_create=True)) is None:
+    if (readonly and telemetry_suppressed()) or (root := find_project_root(p)) is None or (mdir := ensure_misen_dir(root, allow_create=not readonly)) is None:
         return None
     if isinstance(beat_id, str) and core_io.IDENTIFIER_RE.fullmatch(beat_id):
         bid = beat_id
@@ -175,16 +180,9 @@ def promote_to_ring1(project_dir: Path | str, overlay_name: str, payload: dict[s
     return core_io.atomic_write_json(active_rig.home / "learned" / f"{name}.json", payload)
 
 
-def init_project(
-    project_dir: Path | str,
-    work_slug: str,
-    *,
-    mode: str = "dual",
-    release_track: str = "track_b_original_unreleased",
-    genre_profile: str = "thriller",
-    template_id: str | None = None,
-) -> dict[str, Any]:
-    """Initialize ``.misen.json`` and (if absent) ``state.json`` in ``project_dir``."""
+def init_project(project_dir: Path | str, work_slug: str, *, mode: str = "dual",
+                 release_track: str = "track_b_original_unreleased", genre_profile: str = "thriller",
+                 template_id: str | None = None) -> dict[str, Any]:
     slug = core_io.validate_identifier(work_slug, "work_slug")
     if mode not in VALID_MODES:
         raise ValueError(f"mode must be one of {', '.join(VALID_MODES)} (got {mode!r})")
@@ -194,21 +192,13 @@ def init_project(
         raise ValueError("genre_profile must be a non-empty string")
     if template_id is not None and (not isinstance(template_id, str) or not template_id.strip()):
         raise ValueError("template_id must be a non-empty string when provided")
-
     project = Path(project_dir)
     project.mkdir(parents=True, exist_ok=True)
-    meta: dict[str, Any] = {
-        "schema": PROJECT_SCHEMA,
-        "work_slug": slug,
-        "mode": mode,
-        "release_track": release_track,
-        "genre_profile": genre_profile.strip(),
-        "template_id": template_id.strip() if template_id else None,
-        "created_utc": _utc_now(),
-    }
+    meta: dict[str, Any] = {"schema": PROJECT_SCHEMA, "work_slug": slug, "mode": mode, "release_track": release_track,
+                            "genre_profile": genre_profile.strip(), "template_id": template_id.strip() if template_id else None,
+                            "created_utc": _utc_now()}
     core_io.atomic_write_json(project / PROJECT_FILE, meta)
-    state_path = project / STATE_FILE
-    if not state_path.exists():
+    if not (state_path := project / STATE_FILE).exists():
         core_io.atomic_write_json(state_path, {"schema": STATE_SCHEMA, "beats": {}})
     return meta
 
@@ -252,7 +242,10 @@ def approve_beat(project_dir: Path | str, beat_id: str, kind: str, file_path: Pa
     entry = {"kind": kind, "status": status, "path": rel_posix, "sha256": digest, "updated_utc": _utc_now()}
     state["beats"][bid] = entry
     core_io.atomic_write_json(state_path, state)
-    record_telemetry(project, "approve", beat_id=bid, rel_path=rel_posix, sha256_12=digest[:12], ok=True)
+    if not telemetry_suppressed() or (project / MISEN_DIR).is_dir():
+        record_telemetry(project, "approve", beat_id=bid, rel_path=rel_posix, sha256_12=digest[:12], ok=True)
+        if kind == "prose":
+            save_checked_snapshot(target, target.read_text(encoding="utf-8-sig"), beat_id=bid)
     return {"beat_id": bid, **entry}
 
 def approved_objects(project_dir: Path | str) -> list[dict[str, Any]]:

@@ -1322,6 +1322,12 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
 
 
 def _emit(report: dict, out: str | None, code: int) -> int:
+    if (code != 0 or report.get("ok") is False) and "craft_remediation" not in report:
+        failed = [str(g.get("id")) for g in (report.get("gates") or []) if isinstance(g, dict) and g.get("status") == "FAIL"]
+        errs = report.get("errors") or ([report["error"]] if report.get("error") else [])
+        lead = ", ".join(failed[:4]) or "; ".join(str(e) for e in errs[:2]) or "crack gate failed"
+        report["craft_remediation"] = (f"Crack target check failed ({lead}).\n"
+                                       "Fix source cards/`crack_package.json` (never hand-edit `work_spec.json`), re-export, and re-run `preflight` & `simulate`.")
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
         core_io.atomic_write_text(out, text + "\n")

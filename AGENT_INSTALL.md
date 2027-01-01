@@ -53,7 +53,7 @@ Ask the user which harnesses and which path before installing anything.
 | Hermes | managed copy, then enable through the `hermes` CLI and re-read the setting | `HERMES_HOME`, else a `hermes` folder under `LOCALAPPDATA`, else `~/.hermes` |
 
 - A copied folder carries a marker file. Install replaces only folders it manages and refuses to overwrite an unmanaged folder of the same name.
-- Install never edits harness hook settings and ships no hooks.
+- Install ships self-contained plugin hooks (`hooks.json` and `hooks/hooks.json`) inside the plugin bundle and never edits global user hook or settings files outside the plugin directory.
 - `python -m misen uninstall --agents <list> [--dry-run]` removes only what install created.
 
 ## After install

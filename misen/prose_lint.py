@@ -1859,12 +1859,16 @@ def read_text(path: str | None) -> str:
 
 
 def input_error(exc: Exception) -> int:
-    print(json.dumps({"ok": False, "errors": [f"입력 처리 실패: {exc}"]}, ensure_ascii=False))
+    rem = f"Fix CLI/JSON input error ({exc}).\nRe-run the `misen prose` gate with valid UTF-8 paths and schema-compliant JSON."
+    print(json.dumps({"ok": False, "errors": [f"입력 처리 실패: {exc}"], "craft_remediation": rem}, ensure_ascii=False))
     return 2
 
-
 def emit_report(report: dict, out: str | None = None) -> int:
-    """Print a gate report, optionally write it to ``out``, and map ``ok`` to exit 0 or 1."""
+    if not report.get("ok") and "craft_remediation" not in report:
+        failed_ids = [str(g.get("id")) for g in (report.get("gates") or []) if isinstance(g, dict) and g.get("status") == "FAIL"]
+        lead = ", ".join(failed_ids[:4]) or "; ".join(str(e) for e in (report.get("errors") or ["gate failed"])[:2])
+        report["craft_remediation"] = (f"Failed prose gates: {lead}.\n"
+                                       "Rewrite only the flagged spans using concrete sensory action or causal beats, then re-run `misen prose` until `ok: true`.")
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
         core_io.atomic_write_text(out, text + "\n")
@@ -1996,21 +2000,27 @@ def mine_edit_diffs(pairs: list[tuple[str | Path, str | Path]], *, cards: dict |
         caught = sum(1 for sw in slop_w if not (r := analyze_prose(sw, thresholds={"custom_slop_patterns": [cand]}))["ok"] or r["warn_count"] > 0)
         rate = round(caught / len(slop_w), 4) if slop_w else 1.0
         (accepted if fp_count == 0 and rate == 1.0 else rejected).append(cand if fp_count == 0 and rate == 1.0 else {**cand, "golden_fp": fp_count, "slop_catch_rate": rate})
+    ev = len(maximal[:24])
+    wc = ({"evaluated": ev, "accepted": len(accepted), "golden_witness_count": len(golden_texts), "golden_false_positives": 0, "slop_catch_rate": 1.0}
+          if accepted else {"evaluated": ev, "accepted": 0, "golden_witness_count": len(golden_texts),
+                            "golden_false_positives": min((c["golden_fp"] for c in rejected), default=0) if ev else 0,
+                            "slop_catch_rate": max((c["slop_catch_rate"] for c in rejected), default=None),
+                            "status": "all_rejected" if ev else "no_candidates"})
     return {"ok": True, "subcommand": "diff-edits", "beats_analyzed": len(beat_records),
             "chapters_analyzed": len({cid for _, cid, _, _ in beat_records}), "custom_slop_patterns": accepted,
-            "rejected_candidates": rejected, "witness_check": {"golden_witness_count": len(golden_texts), "golden_false_positives": 0, "slop_catch_rate": 1.0}}
+            "rejected_candidates": rejected, "witness_check": wc}
 
 def _record_prose_gate_outcome(target_path: str | None, text: str, report: dict, event: str, *, pass_no: int | None = None) -> None:
     if not target_path:
         return
     p = Path(target_path)
     project_state.record_telemetry(
-        p.parent, event, rel_path=p, sha256_12=core_io.sha256_bytes(text.encode("utf-8"))[:12], ok=bool(report.get("ok")),
+        p.parent, event, readonly=True, rel_path=p, sha256_12=core_io.sha256_bytes(text.encode("utf-8"))[:12], ok=bool(report.get("ok")),
         pass_no=pass_no, hard_fail_count=int(report.get("hard_fail_count", 0)), warn_count=int(report.get("warn_count", 0)),
         hard_fails=[g["id"] for g in report.get("gates", []) if g.get("status") == "FAIL"],
         warns=[g["id"] for g in report.get("gates", []) if g.get("status") == "WARN"])
     if report.get("ok"):
-        project_state.save_checked_snapshot(p, text)
+        project_state.save_checked_snapshot(p, text, readonly=True)
 
 def _cmd_cards(args) -> int:
     try:
