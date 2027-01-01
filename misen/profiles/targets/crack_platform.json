@@ -37,6 +37,24 @@
     "start_name_chars": 12,
     "keyword_simultaneous_reserved_always_on": 1
   },
+  "keywordbook_modes": {
+    "standard": {
+      "description": "Crack platform native ceiling (100 notes / 4 simultaneous active / 600 UTF-16 chars per note)",
+      "max_notes": 100,
+      "simultaneous_active_cap": 4,
+      "reserved_always_on": 0,
+      "dynamic_active_cap": 4,
+      "note_max_utf16": 600
+    },
+    "spec_house": {
+      "description": "misen spec_house authoring discipline (20 notes / 3 dynamic + 1 reserved always_on = 4 active / 400 UTF-16 chars per note)",
+      "max_notes": 20,
+      "simultaneous_active_cap": 4,
+      "reserved_always_on": 1,
+      "dynamic_active_cap": 3,
+      "note_max_utf16": 400
+    }
+  },
   "ops_gates": {
     "front_door_title": {
       "male_sim_max_chars": 15,

@@ -7,15 +7,7 @@ archive plan and the release package built from approved ledger objects. Platfor
 """
 from __future__ import annotations
 
-import argparse
-import json
-import math
-import ntpath
-import operator
-import random
-import re
-import shutil
-import unicodedata
+import argparse, json, math, ntpath, operator, random, re, shutil, unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from html import escape
@@ -24,9 +16,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from misen import core_io
-from misen import prose_lint as pl
-from misen import rig as rigmod
+from misen import core_io, prose_lint as pl, rig as rigmod
 from misen.prompt_canon import audit_visual_matrix_3block, detect_expression_clones
 
 SPEC_SCHEMA = "work_spec/1"
@@ -93,9 +83,13 @@ def load_platform_profile(path: str | Path | None = None) -> dict:
 def platform_summary(profile: dict | None = None) -> dict:
     """The ``platform_profile`` section of ``explain-thresholds``."""
     profile = profile or load_platform_profile()
-    return {"source": profile["_source"], "profile_id": profile.get("profile_id"),
-            "limits": {key: profile[key] for key in PLATFORM_LIMIT_KEYS},
-            "ops_gates": profile.get("ops_gates", {})}
+    return {
+        "source": profile["_source"],
+        "profile_id": profile.get("profile_id"),
+        "limits": {key: profile[key] for key in PLATFORM_LIMIT_KEYS},
+        "keywordbook_modes": profile.get("keywordbook_modes", {}),
+        "ops_gates": profile.get("ops_gates", {}),
+    }
 
 
 def template_limits(profile: dict) -> tuple[int, int, int]:
@@ -348,289 +342,13 @@ def _check_rarity(endings: list[dict], label: str, errors: list[str]) -> None:
                       f"SR+SSR < N+R).")
 
 
-def _stat_interval_satisfiable(low: float, high: float, op_str: str, threshold: float) -> bool:
-    if op_str == "<":
-        return low < threshold
-    if op_str == "<=":
-        return low <= threshold
-    if op_str == ">":
-        return high > threshold
-    if op_str == ">=":
-        return high >= threshold
-    if op_str in ("==", "="):
-        return low <= threshold <= high
-    if op_str == "!=":
-        return not (low == high == threshold)
-    return True
-
-
-def _and_conditions_satisfiable(conds: list[dict], stat_idx: dict[str, int],
-                                reach_low: list[float], reach_high: list[float]) -> bool:
-    lo_b = list(reach_low)
-    hi_b = list(reach_high)
-    eps = 1e-9
-    for c in conds:
-        si = stat_idx[c["stat_id"]]
-        op_str = c["op"]
-        t = float(c["value"])
-        if op_str == "<":
-            hi_b[si] = min(hi_b[si], t - eps)
-        elif op_str == "<=":
-            hi_b[si] = min(hi_b[si], t)
-        elif op_str == ">":
-            lo_b[si] = max(lo_b[si], t + eps)
-        elif op_str == ">=":
-            lo_b[si] = max(lo_b[si], t)
-        elif op_str in ("==", "="):
-            lo_b[si] = max(lo_b[si], t)
-            hi_b[si] = min(hi_b[si], t)
-        elif op_str == "!=":
-            if lo_b[si] == hi_b[si] == t:
-                return False
-        if lo_b[si] > hi_b[si]:
-            return False
-    return True
-
-
-def _compile_ending_check(rules: list[tuple[int, Callable[[Any, Any], bool], float]], is_or: bool):
-    if not rules:
-        return lambda _vals: True
-    if len(rules) == 1:
-        idx0, op0, t0 = rules[0]
-        return lambda vals: op0(vals[idx0], t0)
-    if len(rules) == 2:
-        (idx0, op0, t0), (idx1, op1, t1) = rules
-        if is_or:
-            return lambda vals: op0(vals[idx0], t0) or op1(vals[idx1], t1)
-        return lambda vals: op0(vals[idx0], t0) and op1(vals[idx1], t1)
-    if is_or:
-        def _check_or(vals: list[float]) -> bool:
-            for idx, op_fn, thresh in rules:
-                if op_fn(vals[idx], thresh):
-                    return True
-            return False
-        return _check_or
-    def _check_and(vals: list[float]) -> bool:
-        for idx, op_fn, thresh in rules:
-            if not op_fn(vals[idx], thresh):
-                return False
-        return True
-    return _check_and
-
-
-def _ending_simulation(starts: list[dict], stats: dict, endings: dict, target: int,
-                       errors: list[str], warnings: list[str]) -> dict:
-    n_sim = 20
-    max_steps = 36
-    results = {}
-    for start in starts:
-        candidates = [endings[eid] for eid in rows(start, "ending_ids", str)]
-        if not candidates:
-            continue
-        key = text_field(start, "id")
-        triggers = [" ".join(text_field(end, "trigger_prompt").casefold().split()) for end in candidates]
-        if any(not trigger for trigger in triggers) or len(set(triggers)) != len(triggers):
-            errors.append(f"{key}: 비어 있거나 동일한 trigger_prompt가 엔딩을 가립니다.")
-        active = [stats[sid] for sid in rows(start, "stat_ids", str)]
-        stat_idx = {stat["id"]: i for i, stat in enumerate(active)}
-        n_stats = len(active)
-        lows = [float(stat["min"]) for stat in active]
-        highs = [float(stat["max"]) for stat in active]
-        init_vals = [float(stat.get("default", stat["min"])) for stat in active]
-
-        guides_per_stat: list[list[tuple[float, float, float, float]]] = []
-        can_inc: list[bool] = []
-        can_dec: list[bool] = []
-        stat_step_params: list[tuple[float, float, float, float]] = []
-        for stat in active:
-            raw_guides = [delta for _, delta in sorted(stat.get("delta_guide", {}).items())]
-            parsed: list[tuple[float, float, float, float]] = []
-            for delta in raw_guides:
-                if isinstance(delta, list):
-                    lo_d = float(delta[0])
-                    hi_d = float(delta[-1])
-                    mode_d = float(delta[1]) if len(delta) == 3 else (lo_d + hi_d) * 0.5
-                else:
-                    lo_d = hi_d = mode_d = float(delta)
-                span_d = hi_d - lo_d
-                c_d = (mode_d - lo_d) / span_d if span_d > 0 else 0.0
-                parsed.append((lo_d, mode_d, hi_d, c_d))
-            guides_per_stat.append(parsed)
-            if parsed:
-                inc = any(hi_d > 0 for _, _, hi_d, _ in parsed)
-                dec = any(lo_d < 0 for lo_d, _, _, _ in parsed)
-                means = [(lo_d + mode_d + hi_d) / 3.0 for lo_d, mode_d, hi_d, _ in parsed]
-                vars_d = [
-                    (lo_d * lo_d + hi_d * hi_d + mode_d * mode_d - lo_d * hi_d - lo_d * mode_d - hi_d * mode_d) / 18.0
-                    for lo_d, mode_d, hi_d, _ in parsed
-                ]
-                mean_s = sum(means) / len(parsed)
-                second_moment = sum(v + m * m for v, m in zip(vars_d, means)) / len(parsed)
-                std_s = math.sqrt(max(0.0, second_moment - mean_s * mean_s))
-                step_lo = min(lo_d for lo_d, _, _, _ in parsed)
-                step_hi = max(hi_d for _, _, hi_d, _ in parsed)
-            else:
-                inc = dec = False
-                mean_s = std_s = step_lo = step_hi = 0.0
-            can_inc.append(inc)
-            can_dec.append(dec)
-            stat_step_params.append((mean_s, std_s, step_lo, step_hi))
-
-        reach_low = [lows[i] if can_dec[i] else init_vals[i] for i in range(n_stats)]
-        reach_high = [highs[i] if can_inc[i] else init_vals[i] for i in range(n_stats)]
-
-        horizon = max(target * 2, math.ceil(target * 1.3) + 1)
-        compiled_reachable: list[tuple[str, int, Callable[[list[float]], bool]]] = []
-        for end in candidates:
-            eid = end["id"]
-            m_turn = end["min_turn"]
-            is_or = end.get("logic") == "OR"
-            conds = end.get("conditions", [])
-            rules = [(stat_idx[c["stat_id"]], OPS[c["op"]], float(c["value"])) for c in conds]
-            if m_turn > horizon:
-                is_reachable = False
-            elif not conds:
-                is_reachable = True
-            elif is_or:
-                is_reachable = any(
-                    _stat_interval_satisfiable(reach_low[stat_idx[c["stat_id"]]],
-                                               reach_high[stat_idx[c["stat_id"]]], c["op"], float(c["value"]))
-                    for c in conds
-                )
-            else:
-                is_reachable = _and_conditions_satisfiable(conds, stat_idx, reach_low, reach_high)
-            if is_reachable:
-                compiled_reachable.append((eid, m_turn, _compile_ending_check(rules, is_or)))
-
-        n_reachable = len(compiled_reachable)
-        max_overlap_pairs = n_reachable * (n_reachable - 1) // 2
-        max_min_turn = max((m_turn for _, m_turn, _ in compiled_reachable), default=0)
-
-        low_ids = {end["id"] for end in candidates if end["rarity"] in {"N", "R"}}
-        high_ids = {end["id"] for end in candidates if end["rarity"] in {"SR", "SSR"}}
-        reach = {end["id"]: [] for end in candidates}
-        overlap = set()
-        capture = Counter()
-
-        if n_reachable == 0:
-            for times in reach.values():
-                times.extend([math.inf] * n_sim)
-        else:
-            if horizon <= max_steps:
-                step_turns = [(t, 1, 1.0) for t in range(1, horizon + 1)]
-            else:
-                step = math.ceil(horizon / max_steps)
-                step_turns = []
-                prev = 0
-                t = step
-                while t < horizon:
-                    dt = t - prev
-                    step_turns.append((t, dt, math.sqrt(dt)))
-                    prev = t
-                    t += step
-                dt = horizon - prev
-                step_turns.append((horizon, dt, math.sqrt(dt)))
-
-            rng = random.Random(42)
-            rand = rng.random
-            sqrt = math.sqrt
-            active_update_indices = [i for i in range(n_stats) if guides_per_stat[i]]
-            can_saturate = not any(can_inc[i] and can_dec[i] for i in range(n_stats))
-            all_indices = tuple(range(n_stats))
-
-            for _ in range(n_sim):
-                vals = list(init_vals)
-                first: dict[str, int] = {}
-                for turn, dt, sqrt_dt in step_turns:
-                    for i in active_update_indices:
-                        if dt == 1:
-                            guides = guides_per_stat[i]
-                            lo_d, mode_d, hi_d, c_d = guides[int(rand() * len(guides))]
-                            if lo_d == hi_d:
-                                delta = lo_d
-                            else:
-                                u = rand()
-                                span_d = hi_d - lo_d
-                                if u < c_d:
-                                    delta = lo_d + sqrt(u * span_d * (mode_d - lo_d))
-                                else:
-                                    delta = hi_d - sqrt((1.0 - u) * span_d * (hi_d - mode_d))
-                        else:
-                            mean_s, std_s, step_lo, step_hi = stat_step_params[i]
-                            mean_total = dt * mean_s
-                            if std_s == 0.0:
-                                delta = mean_total
-                            else:
-                                delta = mean_total + (rand() + rand() + rand() - 1.5) * 2.0 * sqrt_dt * std_s
-                                lo_bound = dt * step_lo
-                                hi_bound = dt * step_hi
-                                if delta < lo_bound:
-                                    delta = lo_bound
-                                elif delta > hi_bound:
-                                    delta = hi_bound
-                        v = vals[i] + delta
-                        if v < lows[i]:
-                            vals[i] = lows[i]
-                        elif v > highs[i]:
-                            vals[i] = highs[i]
-                        else:
-                            vals[i] = v
-
-                    eligible = [eid for eid, m_turn, check_fn in compiled_reachable
-                                if turn >= m_turn and check_fn(vals)]
-                    if len(eligible) > 1:
-                        overlap.update(combinations(sorted(eligible), 2))
-                    for eid in eligible:
-                        if eid not in first:
-                            first[eid] = turn
-                    if len(first) == n_reachable and (
-                        len(eligible) == n_reachable or len(overlap) == max_overlap_pairs
-                    ):
-                        break
-                    if can_saturate and turn >= max_min_turn:
-                        saturated = True
-                        for i in all_indices:
-                            if not (
-                                (not can_inc[i] and not can_dec[i])
-                                or (vals[i] <= lows[i] and not can_inc[i])
-                                or (vals[i] >= highs[i] and not can_dec[i])
-                            ):
-                                saturated = False
-                                break
-                        if saturated:
-                            break
-
-                first_low = min((first.get(eid, math.inf) for eid in low_ids), default=math.inf)
-                for eid, times in reach.items():
-                    t_hit = first.get(eid, math.inf)
-                    times.append(t_hit)
-                    if eid in high_ids and first_low < t_hit < math.inf:
-                        capture[eid] += 1
-
-        result = {}
-        for ending in candidates:
-            eid = ending["id"]
-            times = sorted(reach[eid])
-            n_times = len(times)
-            quantiles = {
-                f"p{q}": (t if math.isfinite(t) else None)
-                for q in (10, 50, 90)
-                for t in [times[max(0, min(n_times - 1, round(q / 100 * (n_times - 1))))]]
-            }
-            reached = sum(math.isfinite(t) for t in times)
-            rate = capture[eid] / reached if reached and eid in high_ids else None
-            result[eid] = {**quantiles, "reach_rate": reached / n_sim, "capture_rate": rate}
-            if rate is not None and rate > 0.05:
-                warnings.append(f"{key}/{eid}: 하위 엔딩 선점률 {rate:.1%}.")
-            if ending["rarity"] == "SSR" and (quantiles["p50"] is None or quantiles["p50"] > target * 1.3):
-                warnings.append(f"{key}/{eid}: SSR 중앙 도달 턴이 목표의 130% 초과 또는 미도달.")
-        for left, right in sorted(overlap):
-            if " ".join(endings[left]["trigger_prompt"].casefold().split()) != " ".join(
-                endings[right]["trigger_prompt"].casefold().split()
-            ):
-                warnings.append(f"{key}: 엔딩 조건 중첩 {left}, {right}.")
-        results[key] = {"runs": n_sim, "seed": 42, "horizon": horizon, "endings": result}
-    return results
+from misen.targets.crack_sim import (
+    KOREAN_VALID_SUFFIXES, TRIGGER_PROBE_INPUTS, VALID_SIM_MODES, _INLINE_IMAGE_REF_RE,
+    _and_conditions_satisfiable, _check_trigger_vocabulary, _compile_ending_check, _ending_simulation,
+    _extract_slot_tokens, _grid_probes, _load_driver_turns, _stat_interval_satisfiable,
+    analyze_korean_keyword_matches, generate_2x2_trigger_probes, generate_per_trigger_probes,
+    keywordbook_mode_limits, simulate_session, trigger_probe_report, trigger_registry,
+)
 
 
 def _matrix_items(matrix: dict, endings: list[dict]) -> tuple[list[dict], set, set, set]:
@@ -994,95 +712,7 @@ def run_preflight(data: dict, base: Path, *, strict: bool = False, strict_prose:
     return result, 0 if passed else 1
 
 
-TRIGGER_PROBE_INPUTS = ("{categories, situations} · [{category, situation, asset_id}] · "
-                        "[{trigger: '분류_상황', asset_id}] · crack_package.json(image_triggers) · "
-                        "work_spec.json(media_matrix.cuts)")
 
-
-def trigger_registry(triggers) -> dict[tuple[str, str], str]:
-    """Normalize every accepted probe input to ``{(category, situation): asset_id}``.
-
-    A trigger without ``_`` keeps situation ``''``: it is probed per trigger and never placed in the 2x2 grid.
-    """
-    if isinstance(triggers, dict):
-        if "categories" in triggers or "situations" in triggers:
-            categories = [pl.nfc(str(c)) for c in triggers.get("categories") or []]
-            situations = [pl.nfc(str(s)) for s in triggers.get("situations") or []]
-            return {(c, s): f"{c}_{s}" for c in categories for s in situations}
-        matrix = triggers.get("media_matrix")
-        triggers = triggers.get("image_triggers", matrix.get("cuts") if isinstance(matrix, dict) else None)
-    registry: dict[tuple[str, str], str] = {}
-    for entry in triggers if isinstance(triggers, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        category, situation = str(entry.get("category") or "").strip(), str(entry.get("situation") or "").strip()
-        if not (category and situation):
-            category, _, situation = str(entry.get("trigger") or "").strip().partition("_")
-        if category:
-            key = (pl.nfc(category), pl.nfc(situation))
-            registry[key] = str(entry.get("asset_id") or "_".join(filter(None, key)))
-    return registry
-
-
-def _check_trigger_vocabulary(registry: dict[tuple[str, str], str]) -> None:
-    vocabulary = list(dict.fromkeys(word for key in registry for word in key if word))
-    for left, right in combinations(vocabulary, 2):
-        if left in right or right in left:
-            raise ValueError(f"트리거 어휘 부분문자열 충돌: {left}, {right}")
-
-
-def _grid_probes(registry: dict[tuple[str, str], str]) -> list[dict] | None:
-    categories = list(dict.fromkeys(c for c, s in registry if s))
-    situations = list(dict.fromkeys(s for _, s in registry if s))
-    for cat_pair in combinations(categories, 2):
-        for sit_pair in combinations(situations, 2):
-            cells = [(c, s) for c in cat_pair for s in sit_pair]
-            if all(cell in registry for cell in cells):
-                assets = [registry[cell] for cell in cells]
-                return [{"probe_id": f"P{n}", "category": c, "situation": s, "expect_asset_id": registry[(c, s)],
-                         "must_not_fire": [a for a in assets if a != registry[(c, s)]],
-                         "utterance": f"{c}의 {s} 장면이 화면에 나오도록 이어 가 줘."}
-                        for n, (c, s) in enumerate(cells, 1)]
-    return None
-
-
-def generate_2x2_trigger_probes(triggers) -> list[dict]:
-    """The private-room 2x2 live probe set (2 categories x 2 situations)."""
-    registry = trigger_registry(triggers)
-    _check_trigger_vocabulary(registry)
-    probes = _grid_probes(registry)
-    if probes is None:
-        raise ValueError("2×2 완전 격자(분류 2 × 상황 2)를 만들 수 있는 트리거 조합이 없습니다.")
-    return probes
-
-
-def generate_per_trigger_probes(registry: dict[tuple[str, str], str]) -> list[dict]:
-    """One narration probe and one dialogue probe per trigger; every other asset must stay silent."""
-    assets = list(dict.fromkeys(registry.values()))
-    probes = []
-    for n, ((category, situation), asset) in enumerate(registry.items(), 1):
-        phrase = f"{category}의 {situation}" if situation else category
-        for form, utterance in (("prose", f"{phrase} 장면이 화면에 나오도록 서술로 이어 가 줘."),
-                                ("dialogue", f"{phrase} 장면을 인물 대사로 이어 가 줘.")):
-            probes.append({"probe_id": f"T{n}-{form}", "form": form, "category": category, "situation": situation,
-                           "expect_asset_id": asset, "must_not_fire": [a for a in assets if a != asset],
-                           "utterance": utterance})
-    return probes
-
-
-def trigger_probe_report(data) -> dict:
-    """The 2x2 grid when the triggers form one, else a per-trigger prose x dialogue matrix with a warning."""
-    registry = trigger_registry(data)
-    if not registry:
-        raise ValueError(f"트리거가 없습니다. 허용 입력: {TRIGGER_PROBE_INPUTS}")
-    _check_trigger_vocabulary(registry)
-    probes = _grid_probes(registry)
-    if probes is not None:
-        return {"ok": True, "errors": [], "warnings": [], "mode": "2x2_grid", "probes": probes}
-    return {"ok": True, "errors": [], "mode": "per_trigger_prose_dialogue",
-            "warnings": [f"2×2 완전 격자(분류 2 × 상황 2)가 없어 트리거 {len(registry)}개를 서술·대사 프로브로 "
-                         "대신 만들었습니다. 분류×상황 교차 발동까지 실증하려면 빠진 칸의 트리거를 채웁니다."],
-            "probes": generate_per_trigger_probes(registry)}
 
 
 def _folded(value) -> str:
@@ -1628,9 +1258,7 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     cards, crack = pl.load_json(project / "scene_cards.json"), pl.load_json(project / "crack_package.json")
     verified: list[dict] = []
     for entry in objects:
-        raw_path = Path(entry["object_path"])
-        rel_path = raw_path.resolve().relative_to(project_resolved) if raw_path.is_absolute() else raw_path
-        path = core_io.safe_resolve_under(project_resolved, rel_path, "object_path")
+        path = core_io.safe_resolve_under(project_resolved, entry["object_path"], "object_path")
         if core_io.sha256_file(path) != entry["sha256"]:
             return {"ok": False, "errors": [f"{entry['beat_id']}: 승인 객체 해시 불일치"]}
         verified.append({**entry, "path": path})
@@ -1691,478 +1319,6 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
         result["mode"] = "crack_direct"
         result["skipped_gates"] = [g["id"] for g in compile_report["gates"] if g["status"] == "SKIP_BY_MODE"]
     return result
-
-
-_INLINE_IMAGE_REF_RE = re.compile(
-    r"!\[[^\]]*\]\(([^)\s]+)\)|"
-    r"\{\{\s*img\s*::\s*([^}\s]+)\s*\}\}|"
-    r"\[(?:이미지|image)\s*:\s*([^\]]+)\]",
-    re.I,
-)
-
-
-def _extract_slot_tokens(spec: dict) -> list[str]:
-    tokens: list[str] = list(pl.USER_TOKENS)
-    hero = spec.get("protagonist")
-    if isinstance(hero, dict):
-        for val in [hero.get("name"), *_as_list(hero.get("aliases"))]:
-            if isinstance(val, str) and val.strip():
-                tokens.append(pl.nfc(val.strip()))
-    elif isinstance(hero, str) and hero.strip():
-        tokens.append(pl.nfc(hero.strip()))
-    cast_list = spec.get("cast")
-    if isinstance(cast_list, list):
-        for entry in cast_list:
-            if not isinstance(entry, dict):
-                continue
-            role = str(entry.get("role", "")).strip().lower()
-            mode = str(entry.get("mode", "")).strip().lower()
-            is_user_slot = (
-                entry.get("id") == "P"
-                or role in {"protagonist", "user", "pc", "player", "주인공"}
-                or mode in {"novel_pc", "user"}
-                or entry.get("is_protagonist") is True
-            )
-            if is_user_slot:
-                for val in [entry.get("name"), *_as_list(entry.get("aliases"))]:
-                    if isinstance(val, str) and val.strip():
-                        tokens.append(pl.nfc(val.strip()))
-    return list(dict.fromkeys(tok for tok in tokens if tok))
-
-
-def _load_driver_turns(driver: str | list[dict] | Callable | None, turns: int,
-                       spec: dict, start: dict, non_static_cuts: list[dict],
-                       stat_index: dict[str, dict], active_stat_ids: list[str]) -> tuple[str, list[dict]]:
-    if driver is None or driver == "deterministic":
-        replies = [str(r).strip() for r in _as_list(start.get("recommended_replies")) if str(r).strip()]
-        books = [b for b in _as_list(spec.get("keywordbook")) if isinstance(b, dict) and not b.get("always_on")]
-        book_keywords = [
-            pl.nfc(str(k)).strip()
-            for b in books
-            for k in [_as_list(b.get("keywords"))[:1]]
-            for k in k
-            if str(k).strip()
-        ]
-        stat_actions: list[str] = []
-        for sid in active_stat_ids:
-            guide = stat_index.get(sid, {}).get("delta_guide")
-            if isinstance(guide, dict):
-                stat_actions.extend(str(act).strip() for act in sorted(guide) if str(act).strip())
-
-        generated: list[dict] = []
-        for turn_idx in range(1, turns + 1):
-            reply = replies[(turn_idx - 1) % len(replies)] if replies else f"현장 단서 {turn_idx}번을 확인한다"
-            user_extras: list[str] = []
-            if book_keywords:
-                kw = book_keywords[(turn_idx - 1) % len(book_keywords)]
-                if kw.casefold() not in reply.casefold():
-                    user_extras.append(kw)
-            if stat_actions:
-                act = stat_actions[(turn_idx - 1) % len(stat_actions)]
-                if act.casefold() not in reply.casefold() and act not in user_extras:
-                    user_extras.append(act)
-            user_msg = reply if not user_extras else f"{reply} ({', '.join(user_extras)})"
-
-            cut_hint = ""
-            if non_static_cuts:
-                cut = non_static_cuts[(turn_idx - 1) % len(non_static_cuts)]
-                trig = str(cut.get("trigger") or "").strip()
-                cat = str(cut.get("category") or "").strip()
-                sit = str(cut.get("situation") or "").strip()
-                aid = str(cut.get("asset_id") or "").strip()
-                cut_hint = f" [{trig or f'{cat} {sit}'.strip() or aid}]"
-            npc_names = [
-                str(c.get("category") or c.get("name") or "").strip()
-                for c in _as_list((spec.get("media_matrix") or {}).get("characters"))
-                if isinstance(c, dict) and str(c.get("category") or c.get("name") or "").strip()
-            ]
-            actor = npc_names[(turn_idx - 1) % len(npc_names)] if npc_names else "상대"
-            openers = (
-                "첫째 단서부터 확인하듯",
-                "등불을 조금 더 낮춘 채",
-                "문틈으로 들어오는 바람을 막으며",
-                "책상 위 먼지를 손등으로 쓸어내고",
-                "발걸음 소리가 멎은 틈을 타",
-                "낡은 철제 상자 뚜껑을 젖히며",
-                "젖은 바닥을 한 번 훑어본 뒤",
-            )
-            verbs = (
-                f"{actor}의 시선이 장부 안쪽 행으로 옮겨 갔다",
-                f"{actor}가 서랍 틈새에서 접힌 종이를 꺼내 보였다",
-                f"{actor}는 창밖 부표 불빛을 가리키며 목소리를 낮췄다",
-                f"{actor}가 문고리를 잠그고 다음 조건을 먼저 내밀었다",
-                f"{actor}는 기록지 끝단을 엄지로 눌러 표시를 남겼다",
-                f"{actor}가 탁자 건너편으로 열쇠 꾸러미를 밀어 놓았다",
-                f"{actor}는 벽면 시간표를 두드리며 답을 재촉했다",
-                f"{actor}가 코트 주머니에서 작은 수첩을 펼쳐 들었다",
-                f"{actor}는 계단 아래 기척을 살피다 말을 끊었다",
-                f"{actor}가 잉크병 마개를 열어 펜촉을 적셨다",
-                f"{actor}는 촛불 심지를 다듬으며 표정을 굳혔다",
-            )
-            closers = (
-                "이제 숨겨 둔 시각을 밝힐 차례다.",
-                "다음 질문에 따라 판세가 달라진다.",
-                "빈칸 하나만 채워지면 전체가 드러난다.",
-                "남은 시간이 길지 않다는 신호다.",
-                "진실과 체면 사이에서 선을 그어야 한다.",
-                "누가 먼저 입을 열지 공기가 팽팽해진다.",
-                "잠긴 자물쇠 너머의 사실이 코앞이다.",
-                "그 물건이 왜 여기 놓였는지 설명이 필요하다.",
-                "단 한 번의 대답으로 오해가 갈릴 수 있다.",
-                "어젯밤 흔적이 아직 마르지 않은 채 남아 있다.",
-                "상대의 태도가 방금 전과 완전히 달라졌다.",
-                "망설이는 사이 다른 단서가 사라질 수 있다.",
-                "결정을 미룰수록 대가가 커지는 국면이다.",
-            )
-            assistant_msg = (
-                f"{openers[(turn_idx - 1) % len(openers)]} "
-                f"{verbs[(turn_idx - 1) % len(verbs)]}.{cut_hint} "
-                f"{closers[(turn_idx - 1) % len(closers)]} ({turn_idx}회차)"
-            )
-            generated.append({"user": user_msg, "assistant": assistant_msg})
-        return "deterministic", generated
-
-    if isinstance(driver, str):
-        path = Path(driver)
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-        if isinstance(raw, dict):
-            raw_turns = raw.get("turns")
-        elif isinstance(raw, list):
-            raw_turns = raw
-        else:
-            raise ValueError("driver JSON은 [{user, assistant}, ...] 또는 {\"turns\": [...]} 형식이어야 합니다.")
-        if not isinstance(raw_turns, list) or not raw_turns:
-            raise ValueError("driver 턴 목록이 비어 있습니다.")
-        driver_list = raw_turns
-        driver_name = f"json:{path.name}"
-    elif isinstance(driver, list):
-        if not driver:
-            raise ValueError("driver 턴 목록이 비어 있습니다.")
-        driver_list = driver
-        driver_name = "script"
-    elif callable(driver):
-        state: dict[str, Any] = {"spec": spec, "start": start, "turns": turns}
-        called: list[dict] = []
-        for turn_idx in range(1, turns + 1):
-            out = driver(turn_idx, state)
-            if isinstance(out, tuple) and len(out) == 2:
-                called.append({"user": str(out[0]), "assistant": str(out[1])})
-            elif isinstance(out, dict):
-                called.append(dict(out))
-            else:
-                raise ValueError("callable driver는 (user, assistant) 또는 {'user', 'assistant'}를 반환해야 합니다.")
-        return "callable", called
-    else:
-        raise ValueError("driver는 'deterministic', 턴 목록, JSON 경로 또는 호출 가능 객체여야 합니다.")
-
-    normalized: list[dict] = []
-    for idx, item in enumerate(driver_list[:turns], 1):
-        if not isinstance(item, dict) or not isinstance(item.get("assistant"), str):
-            raise ValueError(f"driver[{idx}]: assistant 문자열이 필요합니다.")
-        user_val = item.get("user", "")
-        if not isinstance(user_val, str):
-            raise ValueError(f"driver[{idx}]: user는 문자열이어야 합니다.")
-        normalized.append({**item, "user": user_val, "assistant": item["assistant"]})
-    return driver_name, normalized
-
-
-def simulate_session(
-    spec: dict,
-    *,
-    start_id: str | None = None,
-    turns: int = 8,
-    driver: str | list[dict] | Callable | None = None,
-    profile: dict | None = None,
-    base_dir: Path | None = None,
-) -> dict:
-    """Run an offline multi-turn session simulation over a ``work_spec/1`` document."""
-    if not isinstance(spec, dict):
-        raise ValueError("스펙 최상위는 JSON 객체여야 합니다.")
-    spec_schema(spec)
-    if type(turns) is not int or not (1 <= turns <= 50):
-        raise ValueError("turns: 1~50 범위의 정수가 필요합니다.")
-    if base_dir is not None:
-        resolved = resolve_spec(spec, Path(base_dir))
-    else:
-        resolved = dict(spec)
-        resolved["start_settings"] = [dict(s) for s in rows(resolved, "start_settings")]
-        if text_field(resolved, "custom_template_file"):
-            raise ValueError("custom_template_file을 읽을 base_dir가 필요합니다.")
-        resolved["custom_template"] = text_field(resolved, "custom_template")
-        for s in resolved["start_settings"]:
-            if text_field(s, "prologue_file"):
-                raise ValueError("prologue_file을 읽을 base_dir가 필요합니다.")
-            s["prologue"] = text_field(s, "prologue")
-
-    starts = rows(resolved, "start_settings")
-    if not starts:
-        raise ValueError("start_settings가 비어 있습니다.")
-    if start_id is None:
-        start = starts[0]
-    else:
-        start = next((s for s in starts if s.get("id") == start_id), None)
-        if start is None:
-            raise ValueError(f"알 수 없는 start_id: {start_id!r}")
-
-    profile = profile or load_platform_profile()
-    stats_list = rows(resolved, "stats")
-    endings_list = rows(resolved, "endings")
-    stat_ref_errors: list[str] = []
-    stat_index = _by_id(stats_list, "stats", stat_ref_errors)
-    ending_index = _by_id(endings_list, "endings", stat_ref_errors)
-    active_stat_ids = rows(start, "stat_ids", str)
-    active_ending_ids = rows(start, "ending_ids", str)
-
-    for sid in active_stat_ids:
-        if sid not in stat_index:
-            stat_ref_errors.append(f"start.stat_ids: 알 수 없는 스탯 {sid!r}")
-    for eid in active_ending_ids:
-        if eid not in ending_index:
-            stat_ref_errors.append(f"start.ending_ids: 알 수 없는 엔딩 {eid!r}")
-        else:
-            end = ending_index[eid]
-            if end.get("logic", "AND") not in {"AND", "OR"}:
-                stat_ref_errors.append(f"endings.{eid}: logic 오류")
-            for cond in rows(end, "conditions"):
-                csid = text_field(cond, "stat_id")
-                if csid not in stat_index or csid not in active_stat_ids or text_field(cond, "op") not in OPS:
-                    stat_ref_errors.append(f"endings.{eid}: 조건 stat_id/op 오류 ({csid!r})")
-                if type(cond.get("value")) not in (int, float):
-                    stat_ref_errors.append(f"endings.{eid}: 조건 value 숫자 오류")
-
-    matrix = object_field(resolved, "media_matrix", {})
-    cuts = rows(matrix, "cuts")
-    non_static_cuts = [c for c in cuts if str(c.get("kind", "cut")) not in {"cover", "ending"}]
-    driver_name, turn_items = _load_driver_turns(
-        driver, turns, resolved, start, non_static_cuts, stat_index, active_stat_ids
-    )
-
-    report = pl._new_report("simulate", str(resolved.get("front_door", {}).get("title") or start.get("id") or "simulate"))
-    gates = report["gates"]
-
-    slot_tokens = _extract_slot_tokens(resolved)
-    ghost_dialogue, ghost_inner, ghost_action = ghost_patterns(slot_tokens)
-    ghost_hits: list[str] = []
-    scan_sources = [("prologue", text_field(start, "prologue")),
-                    *((f"turn{idx}", item["assistant"]) for idx, item in enumerate(turn_items, 1))]
-    for where, text in scan_sources:
-        for line in pl.nfc(text).splitlines():
-            narration = pl.QUOTE_RE.sub(" ", line)
-            for kind, regex, target in (("대사", ghost_dialogue, line), ("내면", ghost_inner, narration),
-                                        ("강제 행동", ghost_action, narration)):
-                found = regex.search(target)
-                if found:
-                    ghost_hits.append(f"{where} 이용자 {kind}: '{found.group(0)[:30]}'")
-    _hard(gates, "ghostwriting", not ghost_hits, len(ghost_hits), 0, "; ".join(ghost_hits[:4]))
-
-    loop_hits: list[str] = []
-    norm_turns: list[str] = []
-    gram_turns: list[set[str]] = []
-    block_turns: list[set[str]] = []
-    for idx, item in enumerate(turn_items, 1):
-        reply = item["assistant"]
-        norm = pl.shingle_norm(reply)
-        grams = {norm[i:i + 4] for i in range(len(norm) - 3)} if len(norm) >= 4 else set()
-        blocks = {
-            pl.shingle_norm(seg)
-            for seg in re.split(r"[\n]+|(?<=[.!?…])\s+", pl.nfc(reply))
-            if len(pl.shingle_norm(seg)) >= 12
-        }
-        if norm and norm in norm_turns:
-            prev = norm_turns.index(norm) + 1
-            loop_hits.append(f"turn {idx}==turn {prev} 동일 응답")
-        else:
-            for prev_idx, prev_grams in enumerate(gram_turns, 1):
-                if grams and prev_grams:
-                    union_len = len(grams | prev_grams)
-                    jacc = len(grams & prev_grams) / union_len if union_len else 0.0
-                    if jacc >= 0.75:
-                        loop_hits.append(f"turn {idx}~turn {prev_idx} 4-gram Jaccard {jacc:.2f} >= 0.75")
-                        break
-            else:
-                if block_turns and (blocks & block_turns[-1]):
-                    loop_hits.append(f"turn {idx} 직전 턴과 동일 블록 반복")
-        norm_turns.append(norm)
-        gram_turns.append(grams)
-        block_turns.append(blocks)
-    _hard(gates, "turn_loops", not loop_hits, len(loop_hits), 0, "; ".join(loop_hits[:4]))
-
-    ghost_triggers: list[str] = []
-    seen_assets: set[str] = set()
-    known_assets: set[str] = set()
-    known_triggers: set[str] = set()
-    for idx, cut in enumerate(cuts, 1):
-        aid = str(cut.get("asset_id") or "").strip()
-        if not aid:
-            ghost_triggers.append(f"cuts[{idx}]: asset_id 없음")
-        elif aid.casefold() in seen_assets:
-            ghost_triggers.append(f"cuts[{idx}]: 중복 asset_id {aid!r}")
-        else:
-            seen_assets.add(aid.casefold())
-            known_assets.add(aid.casefold())
-        trig = pl.nfc(str(cut.get("trigger") or "")).strip()
-        if trig:
-            known_triggers.add(trig.casefold())
-    for trig_entry in _as_list(resolved.get("image_triggers")):
-        if isinstance(trig_entry, dict):
-            aid = str(trig_entry.get("asset_id") or "").strip()
-            if not aid or aid.casefold() not in known_assets:
-                ghost_triggers.append(f"유령 image_trigger asset_id={aid!r}")
-
-    books = [b for b in rows(resolved, "keywordbook") if isinstance(b, dict)]
-    kw_cap = int(profile["keywordbook_simultaneous_active_cap"])
-    kw_overflows: list[str] = []
-    fired_cuts_all: list[str] = []
-
-    stat_vals: dict[str, float] = {}
-    if not stat_ref_errors:
-        stat_vals = {sid: float(stat_index[sid].get("default", stat_index[sid]["min"])) for sid in active_stat_ids}
-    triggered_endings: list[str] = []
-    transcript: list[dict] = []
-
-    for idx, item in enumerate(turn_items, 1):
-        user_msg = item["user"]
-        assistant_msg = item["assistant"]
-        turn_folded = pl.nfc(f"{user_msg}\n{assistant_msg}").casefold()
-
-        for m in _INLINE_IMAGE_REF_RE.finditer(f"{user_msg}\n{assistant_msg}"):
-            ref = next((g for g in m.groups() if g), "").strip()
-            stem = Path(ref).stem.casefold() if "." in ref else ref.casefold()
-            if ref.casefold() not in known_assets and stem not in known_assets and ref.casefold() not in known_triggers:
-                ghost_triggers.append(f"turn {idx} 유령 이미지 참조 {ref!r}")
-
-        active_kw = [
-            str(b.get("name") or f"#{bi}")
-            for bi, b in enumerate(books, 1)
-            if b.get("always_on") or any(
-                str(k).strip() and pl.nfc(str(k)).casefold() in turn_folded
-                for k in _as_list(b.get("keywords"))
-            )
-        ]
-        if len(active_kw) > kw_cap:
-            kw_overflows.append(f"turn {idx}: 키워드북 {len(active_kw)}/{kw_cap} ({', '.join(active_kw[:5])})")
-
-        fired_turn: list[str] = []
-        for cut in non_static_cuts:
-            aid = str(cut.get("asset_id") or "").strip()
-            trig = pl.nfc(str(cut.get("trigger") or "")).strip().casefold()
-            cat = pl.nfc(str(cut.get("category") or "")).strip().casefold()
-            sit = pl.nfc(str(cut.get("situation") or "")).strip().casefold()
-            matched = (
-                (bool(trig) and trig in turn_folded)
-                or (bool(aid) and aid.casefold() in turn_folded)
-                or (bool(cat) and bool(sit) and cat in turn_folded and sit in turn_folded)
-            )
-            if matched:
-                fired_turn.append(aid)
-                if aid not in fired_cuts_all:
-                    fired_cuts_all.append(aid)
-
-        if not stat_ref_errors:
-            explicit_deltas = item.get("stat_deltas") if isinstance(item.get("stat_deltas"), dict) else {}
-            for sid in active_stat_ids:
-                st = stat_index[sid]
-                delta = 0.0
-                if sid in explicit_deltas and type(explicit_deltas[sid]) in (int, float):
-                    delta = float(explicit_deltas[sid])
-                else:
-                    guide = st.get("delta_guide") if isinstance(st.get("delta_guide"), dict) else {}
-                    if guide:
-                        matched_delta = next(
-                            (val for act, val in sorted(guide.items()) if act and act.casefold() in turn_folded),
-                            None,
-                        )
-                        if matched_delta is None:
-                            entries = [val for _, val in sorted(guide.items())]
-                            matched_delta = entries[(idx - 1) % len(entries)]
-                        if isinstance(matched_delta, list):
-                            delta = float(matched_delta[1]) if len(matched_delta) == 3 else (
-                                float(matched_delta[0]) + float(matched_delta[-1])
-                            ) * 0.5
-                        else:
-                            delta = float(matched_delta)
-                new_val = max(float(st["min"]), min(float(st["max"]), stat_vals[sid] + delta))
-                stat_vals[sid] = round(new_val, 4)
-
-            for eid in active_ending_ids:
-                if eid in triggered_endings:
-                    continue
-                end = ending_index[eid]
-                if idx < end["min_turn"]:
-                    continue
-                conds = end.get("conditions", [])
-                comb = any if end.get("logic") == "OR" else all
-                if not conds or comb(OPS[c["op"]](stat_vals[c["stat_id"]], c["value"]) for c in conds):
-                    triggered_endings.append(eid)
-
-        transcript.append({
-            "turn": idx,
-            "user": user_msg,
-            "assistant": assistant_msg,
-            "fired_cuts": fired_turn,
-            "active_keywords": active_kw,
-            "stats": dict(stat_vals),
-        })
-
-    if ghost_triggers or kw_overflows:
-        img_issues = [*ghost_triggers, *kw_overflows]
-        _hard(gates, "image_triggers", False, len(img_issues), 0, "; ".join(img_issues[:4]))
-    elif not non_static_cuts:
-        _gate(gates, "image_triggers", "PASS", 0, 0, "INFO", "비표지/비엔딩 미디어 컷이 없어 트리거 검사 통과")
-    elif not fired_cuts_all:
-        _warn(gates, "image_triggers", False, 0, ">=1",
-              f"미디어 컷 {len(non_static_cuts)}개 중 발동 0건", tag="CAL")
-    else:
-        _hard(gates, "image_triggers", True, len(fired_cuts_all), ">=1")
-
-    reachable_endings: list[str] = []
-    unreachable_endings: list[str] = []
-    if stat_ref_errors:
-        _hard(gates, "stat_ending_diagnostics", False, len(stat_ref_errors), 0, "; ".join(stat_ref_errors[:4]))
-    else:
-        sim_errors: list[str] = []
-        sim_warnings: list[str] = []
-        target_turns = resolved.get("target_session_turns", 100)
-        if type(target_turns) is not int or not (1 <= target_turns <= 1000):
-            target_turns = 100
-        sim_out = _ending_simulation([start], stat_index, ending_index, target_turns, sim_errors, sim_warnings)
-        start_sim = sim_out.get(str(start.get("id")), {}).get("endings", {})
-        for eid in active_ending_ids:
-            if start_sim.get(eid, {}).get("reach_rate", 0.0) > 0.0:
-                reachable_endings.append(eid)
-            else:
-                unreachable_endings.append(eid)
-        if sim_errors:
-            _hard(gates, "stat_ending_diagnostics", False, len(sim_errors), 0, "; ".join(sim_errors[:4]))
-        elif unreachable_endings:
-            _warn(gates, "stat_ending_diagnostics", False, len(unreachable_endings), 0,
-                  "도달 불가 엔딩: " + ", ".join(unreachable_endings), tag="CAL")
-        else:
-            _hard(gates, "stat_ending_diagnostics", True, len(reachable_endings), len(active_ending_ids))
-
-    pl.finalize(report, strict=False)
-    report["errors"] = list(report["s1_issues"])
-    report["start_id"] = start.get("id")
-    report["turns_requested"] = turns
-    report["turns_executed"] = len(transcript)
-    report["driver"] = driver_name
-    report["checks"] = {g["id"]: g for g in gates}
-    report["transcript"] = transcript
-    report["final_stats"] = stat_vals
-    report["reachable_endings"] = reachable_endings
-    report["unreachable_endings"] = unreachable_endings
-    report["triggered_endings"] = triggered_endings
-    report["fired_cuts"] = fired_cuts_all
-    report["metrics"].update({
-        "start_id": start.get("id"),
-        "turns_executed": len(transcript),
-        "non_static_cuts": len(non_static_cuts),
-        "fired_cuts": len(fired_cuts_all),
-        "final_stats": stat_vals,
-        "reachable_endings": reachable_endings,
-        "unreachable_endings": unreachable_endings,
-    })
-    return report
 
 
 def _emit(report: dict, out: str | None, code: int) -> int:
@@ -2315,12 +1471,8 @@ def _cmd_compile_direct(args) -> int:
             raise ValueError(f"crack_package 파일 없음: {crack_path}")
         pkg = pl.load_json(crack_path) if crack_path.is_file() else {}
         report, spec = crack_direct.compile_direct(
-            work_dir,
-            pkg,
-            profile=load_platform_profile(args.profile),
-            thresholds=pl.load_thresholds_arg(args.thresholds_json),
-            strict=args.strict,
-        )
+            work_dir, pkg, profile=load_platform_profile(args.profile),
+            thresholds=pl.load_thresholds_arg(args.thresholds_json), strict=args.strict)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     if spec is not None and args.out:
@@ -2337,7 +1489,6 @@ def _cmd_hook_audit(args) -> int:
         if not args.titles_file and not args.spec:
             raise ValueError("--titles-file 또는 --spec 중 하나가 필요합니다.")
         titles, inferred_target = crack_direct.load_titles_input(args.titles_file, args.spec)
-        target = args.target or inferred_target
         extra_bans: list[str] = []
         for entry in args.ban_list or []:
             candidate = Path(entry)
@@ -2346,12 +1497,8 @@ def _cmd_hook_audit(args) -> int:
             else:
                 extra_bans.extend(part.strip() for part in entry.split(",") if part.strip())
         report = crack_direct.audit_title_tournament(
-            titles,
-            target,
-            load_platform_profile(args.profile),
-            extra_bans,
-            min_candidates=args.min_candidates,
-        )
+            titles, args.target or inferred_target, load_platform_profile(args.profile),
+            extra_bans, min_candidates=args.min_candidates)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     ok = report["ok"] and not (args.strict and report["warnings"])
@@ -2365,13 +1512,9 @@ def _cmd_simulate(args) -> int:
             raise ValueError(f"스펙 파일 없음: {spec_path}")
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
         report = simulate_session(
-            spec,
-            start_id=args.start,
-            turns=args.turns,
-            driver=args.driver,
+            spec, start_id=args.start, turns=args.turns, driver=args.driver,
             profile=load_platform_profile(args.profile) if args.profile else None,
-            base_dir=spec_path.parent,
-        )
+            base_dir=spec_path.parent, mode=getattr(args, "mode", "standard"))
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     ok = report["ok"] and not (args.strict and report["warnings"])
@@ -2489,6 +1632,8 @@ def register(cli) -> None:
     p.add_argument("--turns", type=int, default=8, help="모의 대화 턴 수 (1~50, 기본 8)")
     p.add_argument("--driver", default="deterministic",
                    help="'deterministic' 또는 [{user, assistant}, ...] JSON 파일 경로")
+    p.add_argument("--mode", choices=VALID_SIM_MODES, default="standard",
+                   help="키워드북 한도 모드: standard (100/4) 또는 spec_house (20/3+1)")
     p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
     p.add_argument("--strict", action="store_true", help="WARN을 실패로 승격")
 
