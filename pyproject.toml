@@ -7,7 +7,7 @@ name = "misen"
 dynamic = ["version"]
 description = "Mise-en-scene studio: Korean prose craft, interactive story-chat compilation, canon vault, and scene art production."
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = {text = "MIT-NC"}
 dependencies = []
 keywords = ["fiction", "prose", "scene", "canon", "story-chat"]
 classifiers = [
