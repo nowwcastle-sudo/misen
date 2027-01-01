@@ -816,20 +816,29 @@ class VerifyReleaseDetectorTest(MisenTestCase):
         self.assertIn("missing", self.messages(self.run_check(self.vr.check_launchers)))
 
     def test_skill_size_limits(self):
-        def skill(lines: int, filler: str = "word") -> str:
-            return "\n".join([f"{filler} {i}" for i in range(lines)]) + "\n"
+        def skill(lines: int, filler: str = "word", desc: str = "Trigger summary") -> str:
+            head = ["---", "name: x", f'description: "{desc}"', "---"]
+            body = [f"{filler} {i}" for i in range(max(0, lines - len(head)))]
+            return "\n".join(head + body) + "\n"
 
         for name in self.vr.SKILL_NAMES:
             self.write(f"skills/{name}/SKILL.md", skill(60))
+            self.write(f"skills/{name}/references/r.md", "# Ref\n\n| A | B |\n|---|---|\n| k1 | v1 |\n| k2 | v2 |\n")
         self.assertEqual(self.run_check(self.vr.check_skill_sizes), [])
-        self.write("skills/misen-canon/SKILL.md", skill(44))
-        self.write("skills/misen-prose/SKILL.md", skill(96))
-        self.write("skills/misen-scene/SKILL.md", skill(90, "x" * 60))
+        self.write("skills/misen-canon/SKILL.md", skill(29))
+        self.write("skills/misen-prose/SKILL.md", skill(181))
+        self.write("skills/misen-scene/SKILL.md", skill(175, "x" * 75))
         errors = self.run_check(self.vr.check_skill_sizes)
         self.assertEqual(len(errors), 3, self.messages(errors))
-        self.write("skills/misen-canon/SKILL.md", skill(45))
-        self.write("skills/misen-prose/SKILL.md", skill(95))
-        self.write("skills/misen-scene/SKILL.md", skill(95))
+        self.write("skills/misen-canon/SKILL.md", skill(30, desc="x" * 451))
+        self.write("skills/misen-prose/SKILL.md", skill(180, desc="step 1 -> step 2"))
+        self.write("skills/misen-scene/SKILL.md", skill(180))
+        self.write("skills/misen-scene/references/r.md", "# Ref\n\nThis is plain prose.\nAnother prose line.\nThird prose line.\n")
+        errors2 = self.run_check(self.vr.check_skill_sizes)
+        self.assertGreaterEqual(len(errors2), 3, self.messages(errors2))
+        for name in self.vr.SKILL_NAMES:
+            self.write(f"skills/{name}/SKILL.md", skill(60))
+            self.write(f"skills/{name}/references/r.md", "# Ref\n\n- short rule one\n- short rule two\n")
         self.assertEqual(self.run_check(self.vr.check_skill_sizes), [])
 
     def test_marketplace_source_must_be_the_repository_root(self):
@@ -894,23 +903,25 @@ class VerifyReleaseDetectorTest(MisenTestCase):
             "# " + fragments("wa", "ve") + " 6 introduced this",
             "# " + fragments("owner ", "approved") + " 2026-12-01",
             "# " + fragments("v", "5") + " naming",
-            "value = '" + fragments("work_spec_", "v", "5") + "'",
-            "see issue " + fragments("#", "13"),
+            "# see issue " + fragments("#", "13"),
             "# " + fragments("구", "버전") + " 호환",
             "# " + fragments("renamed ", "from") + " the first draft",
+            "# --------",
         ]
 
-    def test_history_narrative_is_detected_in_code_docs_json_and_tests(self):
+    def test_history_narrative_is_detected_in_python_comments_only(self):
         for index, line in enumerate(self.history_lines()):
             self.write(f"src/mod{index}.py", line + "\n")
-        self.write("docs/note.md", "# Notes\n\nThis " + fragments("leg", "acy") + " path is gone.\n")
+        self.write("docs/note.md", "# Notes\n\nThis " + fragments("leg", "acy") + " path is documented.\n")
         self.write("data/profile.json", json.dumps({"note": "kept for " + fragments("compat", "ibility")}))
+        self.write("src/ident.py", "value = '" + fragments("work_spec_", "v", "5") + "'\nissue = '" + fragments("#", "13") + "'\n")
         self.write("tests/test_x.py", "# " + fragments("wa", "ve") + " 7 fix\n")
         errors = self.run_check(self.vr.check_clean_code)
         flagged = {e["path"] for e in errors}
         for index in range(len(self.history_lines())):
             self.assertIn(f"src/mod{index}.py", flagged, self.history_lines()[index])
-        self.assertTrue({"docs/note.md", "data/profile.json", "tests/test_x.py"} <= flagged)
+        self.assertIn("tests/test_x.py", flagged)
+        self.assertFalse({"docs/note.md", "data/profile.json", "src/ident.py"} & flagged, flagged)
 
     def test_ordinary_words_and_identifiers_are_not_history(self):
         self.write("src/ok.py", "\n".join([
@@ -924,7 +935,7 @@ class VerifyReleaseDetectorTest(MisenTestCase):
 
     def test_approval_phrase_is_only_history_when_it_carries_a_date(self):
         phrase = fragments("owner-", "approved")
-        self.write("docs/a.md", f"Use the {phrase} cuts when they exist.\n")
+        self.write("docs/a.md", f"Use the {phrase} 2026-12-01 cuts when they exist.\n")
         self.assertEqual(self.run_check(self.vr.check_clean_code), [])
         self.write("src/b.py", f"# {phrase} 2026-12-01\n")
         self.assertEqual([e["path"] for e in self.run_check(self.vr.check_clean_code)], ["src/b.py"])
@@ -933,19 +944,36 @@ class VerifyReleaseDetectorTest(MisenTestCase):
         self.write(".github/workflows/ci.yml", "steps:\n  - uses: actions/checkout@v4\n")
         self.assertEqual(self.run_check(self.vr.check_clean_code), [])
 
-    def test_forbidden_references_are_detected(self):
-        self.write("src/a.py", "name = '" + fragments("Live", "2D") + "'\n")
-        self.assertIn("forbidden reference", self.messages(self.run_check(self.vr.check_clean_code)))
+    def test_deleted_references_are_detected_while_live2d_is_allowed(self):
+        self.write("src/ok_live2d.py", "name = '" + fragments("Live", "2D") + "'\n")
+        self.assertEqual(self.run_check(self.vr.check_clean_code), [])
+        self.write("src/a.py", "ref = '" + fragments("gate-", "loop.md") + "'\n")
+        self.assertIn("reference to deleted artifact", self.messages(self.run_check(self.vr.check_clean_code)))
 
-    def test_repo_hygiene_flags_hooks_json_missing_ignores_and_tracked_bytecode(self):
+    def test_repo_hygiene_and_hooks_contract_validation(self):
         errors = self.run_check(self.vr.check_repo_hygiene)
         self.assertGreaterEqual(len(errors), 4)
-        self.write(".gitignore", "__pycache__/\n*.pyc\n.misen-vault/\n")
+        self.write(".gitignore", "__pycache__/\n*.pyc\n.misen-vault/\n.misen/\n")
         self.write(".githooks/pre-commit", "#!/bin/sh\n")
         self.assertEqual(self.run_check(self.vr.check_repo_hygiene), [])
-        self.write("hooks/hooks.json", "{}")
-        self.assertIn("hooks.json", self.messages(self.run_check(self.vr.check_repo_hygiene)))
-        (self.repo / "hooks" / "hooks.json").unlink()
+        self.write("hooks.json", json.dumps({
+            "misen-guard": {
+                "enabled": True,
+                "PreToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "python -B -S ./hooks/hook_guard.py"}]}],
+                "Stop": [{"type": "command", "command": "python -B -S ./hooks/hook_guard.py"}],
+            }
+        }))
+        self.write("hooks/hooks.json", json.dumps({
+            "hooks": {
+                "PreToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "python -B -S \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_guard.py\""}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "python -B -S \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_guard.py\""}]}],
+            }
+        }))
+        self.write("hooks/hook_guard.py", "print('{}')\n")
+        self.assertEqual(self.run_check(self.vr.check_hooks), [])
+        self.write("extra/hooks.json", "{}")
+        self.assertIn("only allowed at hooks.json or hooks/hooks.json", self.messages(self.run_check(self.vr.check_hooks)))
+        (self.repo / "extra" / "hooks.json").unlink()
         env = {**os.environ, **GitScopeTest.ENV}
         subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=True, capture_output=True, env=env)
         self.write("pkg/__pycache__/mod.cpython-314.pyc", "x")
@@ -1091,15 +1119,58 @@ class RepositoryScanTest(MisenTestCase):
 
     def test_gitignore_keeps_bytecode_and_vaults_out_and_nothing_tracked(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        for needed in ("__pycache__/", "*.pyc", ".misen-vault/", "dist/", "build/", "*.egg-info/", "release/"):
+        for needed in ("__pycache__/", "*.pyc", ".misen-vault/", ".misen/", "dist/", "build/", "*.egg-info/", "release/"):
             self.assertIn(needed, ignore)
         tracked = self.vr.git_lines("ls-files", "-z")
         if tracked is not None:
             self.assertEqual([n for n in tracked if "__pycache__" in n or n.endswith(".pyc")], [])
 
-    def test_no_hooks_json_anywhere(self):
-        found = [str(p.relative_to(ROOT)) for p in ROOT.rglob("hooks.json") if ".git" not in p.parts]
-        self.assertEqual(found, [])
+    def test_three_host_hooks_reference_compression_and_comment_hygiene_gates(self):
+        import tokenize
+
+        found = {p.relative_to(ROOT).as_posix() for p in ROOT.rglob("hooks.json") if ".git" not in p.parts}
+        self.assertEqual(found, {"hooks.json", "hooks/hooks.json"})
+        shim_lines = len((ROOT / "hooks" / "hook_guard.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(shim_lines, 80)
+        for manifest in ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+            self.assertNotIn("hooks", json.loads((ROOT / manifest).read_text(encoding="utf-8")))
+
+        refs = sorted((ROOT / "skills").rglob("references/*.md"))
+        total_ref_bytes = sum(p.stat().st_size for p in refs)
+        self.assertLessEqual(total_ref_bytes, 55_000)
+        tot_m = tot_c = 0
+        for ref_path in refs:
+            m_cnt, c_cnt, ratio = self.vr.machine_density(ref_path.read_text(encoding="utf-8"))
+            tot_m += m_cnt
+            tot_c += c_cnt
+            self.assertGreaterEqual(ratio, 0.55, f"{ref_path}: {ratio:.3f}")
+        self.assertGreaterEqual(tot_m / max(tot_c, 1), 0.60)
+
+        exempt_re = re.compile(
+            r"^#(?:!|\s*(?:noqa|type:\s*ignore|pragma:\s*no\s*cover|fmt:\s*(?:off|on)|pylint:|pyright:|ruff:|spdx-license-identifier:|copyright\b))",
+            re.I,
+        )
+        total_narrative = total_non_blank = 0
+        for bucket in ("misen", "scripts", "skills", "tests"):
+            for py_path in sorted((ROOT / bucket).rglob("*.py")):
+                if "__pycache__" in py_path.parts:
+                    continue
+                src = py_path.read_text(encoding="utf-8")
+                non_blank = sum(1 for ln in src.splitlines() if ln.strip())
+                narrative = 0
+                for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                    if tok.type == tokenize.COMMENT:
+                        if tok.start[0] == 1 and tok.string.startswith("#!"):
+                            continue
+                        if exempt_re.match(tok.string):
+                            continue
+                        self.assertIsNone(self.vr.BANNER_COMMENT_RE.match(tok.string), f"{py_path}:{tok.start[0]}")
+                        narrative += 1
+                total_narrative += narrative
+                total_non_blank += non_blank
+                file_ratio = narrative / max(non_blank, 1)
+                self.assertLessEqual(file_ratio, 0.03, f"{py_path}: {file_ratio:.4f}")
+        self.assertLessEqual(total_narrative / max(total_non_blank, 1), 0.01)
 
     def test_markdown_links_resolve(self):
         errors = [e for e in self._vr_report["errors"] if e["check"] == "markdown_links"]

@@ -1,52 +1,24 @@
 # Owner review: blueprint and checkpoints
 
-Passing automated checks says the text meets deterministic rules. It does not say the owner wants this story. The owner reads a blueprint and answers at each checkpoint below; work the owner has not seen is not finished.
-
 ## Checkpoints
 
-| Id | When | Show the owner | Then |
+| Id | Trigger | Deliverable shown | Stop rule |
 |---|---|---|---|
-| C1 | cards locked, before any draft | `BLUEPRINT.md` | stop until the owner answers |
-| C2 | drafts verified, before compile/release | reading copy, lint/review summary, open minors | stop unless the owner already said to run to the end |
-| C3 | package exported, before the image batch | title, intro, tags, target, rating, openings, cut list, style samples | stop: the owner picks the style from the samples |
-| C4 | before private registration | the exact text and settings that go in | stop |
-| C5 | before publication | owner-only commands (below) | the owner acts |
-
-Rules:
-- One message per checkpoint: what was made, where to read it, then at most four questions. Give each question a recommended answer and what a change costs.
-- Everything not asked is a default. List the defaults under "Open decisions" so the owner can overrule them later.
-- Style at C3: never ask for it in words. Render the same sample in a few fitting templates and let the owner pick from the pictures (`misen-scene`, `style-audition.md`).
-- "Run to the end" skips C2 only. C1, C3 and C4 always stop: redoing a draft, an image batch or a registration costs far more than one answer.
-- Collect feedback first, then fix before recording `misen project approve`.
-- Feedback on cast, order, turn or ending: back to step 1, re-lock cards, rewrite the blueprint. Feedback on wording: pass 3 or 4.
+| C1 | Cards locked, pre-draft | `BLUEPRINT.md` (`<= 4` questions + recommended defaults & change cost) | Always stop |
+| C2 | Drafts pass 4 passes + review | `novel compile --project . --out book_preview.md`, gate summary, open minors | Skipped only if owner said "run to the end" |
+| C3 | Package exported, pre-batch | Front door, openings, cut list, rendered style samples (`style-audition.md`) | Always stop; owner picks style from images |
+| C4 | Pre-private registration | Exact `work_spec.json` text, triggers, `simulate` summary | Always stop |
+| C5 | Pre-publication / age sign-off | Owner-only commands with concrete paths (no `<...>` placeholders) | Owner executes |
 
 ## Blueprint
 
-`BLUEPRINT.md` in the project folder, in the owner's language. It is a rendering of `scene_cards.json` (and `crack_package.json` once it exists), never a second source: change the cards, then rewrite it.
-
-Sections, in this order:
-1. At a glance: one-line premise, genre, form and length, release track, place and time span.
-2. What the reader gets: the experience promised and the question the story asks.
-3. Cast: name, position, want, how each one presses on the hero, speech level.
-4. Scenes: per scene the time, what happens, and the fork at its end.
-5. Hidden facts and the ending, marked as spoilers.
-6. Story-chat shape (`dual`, `crack_compile`): where the user sits, what only the user may do, clock, starts, which endings stay open.
-7. Image plan: cover and cut list; mark every value the agent invented (outfits, looks).
-8. Status: each check that ran, with its result; what is not made yet.
-9. Open decisions: question, current value, cost of changing it.
-
-When the work started from the owner's material (a topic, notes or a draft; `cards-and-stage.md`, Source), mark in sections 1 to 5 what is theirs and what you added, and put the draft mode and every cut or added scene in section 8.
-
-Write sections 1 to 7 in plain words: no internal check ids, card field names, exit codes or file hashes. Explain a trade term the first time it appears. Update the blueprint whenever cards or package change, and say what changed.
-
-Reading copy for C2: `python "<skill_dir>/scripts/misen.py" novel compile --cards scene_cards.json --project . --out book_preview.md` after approving prose beats with `project approve`.
+- `BLUEPRINT.md` renders `scene_cards.json` (+ `crack_package.json`) in plain owner language (no gate IDs, exit codes, or hashes in sections 1-7).
+- Fixed 9 sections: (1) At a glance, (2) Reader promise, (3) Cast & speech levels, (4) Scene timeline & forks, (5) Spoilers: hidden facts & ending, (6) Story-chat user seat/clock/endings, (7) Image plan (flag agent-invented looks), (8) Gate status & cuts/additions, (9) Open decisions + defaults.
+- When built from the owner's material (`cards-and-stage.md`), mark owner-authored vs agent-added elements across sections 1-5 and record `source_mode` in section 8.
+- Cast/order/turn feedback returns to `prose cards` + blueprint update before `misen project approve`.
 
 ## Owner-only commands
 
-Print each one with when it is due and what it does. Never hand over a bare command line with a placeholder in it: say which part the owner replaces. In PowerShell an unreplaced `<...>` is a parse error.
-
-- Local release build (writes `release/<target>/` on this machine and publishes nothing):
-  ```text
-  python "<skill_dir>/scripts/misen.py" release --project <path to project dir> --target novel
-  ```
-- `crack approve-gate-a` and publication. Due at the end of `launch-ops.md`, after images pass and the private room is checked. Say so when printing them, so the owner does not read them as the next step.
+- Print exact copy-paste commands without unreplaced `<...>` brackets (PowerShell parses `<` as redirection):
+  - Local package build: `python "skills/misen-prose/scripts/misen.py" release --project . --target novel`
+  - Visual verdict & age review (due only after `launch-ops.md` image inspection): `scene record-owner-verdict` and `crack approve-gate-a`.

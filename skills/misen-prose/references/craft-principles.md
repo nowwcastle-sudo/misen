@@ -1,31 +1,20 @@
-# Craft principles (curated distillation)
+# Craft principles (3-Primitive Contrastive Craft)
 
-Actionable writing, dialogue, staging, and AI-skill hygiene rules distilled from curated Korean web-novel, editorial, and interactive-fiction practice. Load during drafting or revision when polishing prose beyond mechanical gate checks. Mechanical gates still follow `revision.md`, `dialogue.md`, and `cards-and-stage.md`.
+## 1. Sentence Economy & Anti-Slop Micro-Transforms
 
-## 1. Prose economy (subtract, then restore life)
+| Slop / Filler Pattern | ❌ AI Default | ✅ Counter-Structure |
+|---|---|---|
+| Empty intensifiers + emotion label | `그는 정말 깊은 불안감을 느꼈다.` | `무진은 젖은 일지 모서리를 엄지로 두 번 접었다.` |
+| Structural contrast (`STYLE` `WARN`) | `단순한 실수가 아니라 계획이었다.` | Cut the negated half; state the concrete act or prop evidence |
+| Mechanical 3-part parallelism | `바람은 차가웠고, 불은 어두웠고, 침묵은 길었다.` | Keep one sensory anchor tied to action; vary clause breath |
+| Trailing climax moral / gloss | `그것은 돌이킬 수 없다는 뜻이었다.` | Stop on the physical exit, dropped prop, or unanswered line |
+| Portable filler paragraph | Generic weather/mood transferable to any book | Anchor to this room's `props_in_reach` and character mistake |
+| Causal over-signposting (`그래서`) | Dropping `그래서` between unrelated short clauses | Join with connective ending only when physical cause is unmistakable |
 
-- **Three-cut test**: When trimming a sentence, check three targets first:
-  1. Empty intensifiers (`정말`, `너무`, `매우`).
-  2. Redundant causal connectors (`그래서`, `그러자`) when cause and effect are already obvious from adjacent physical beats. **Boundary**: keep or switch to a connective-ending clause when dropping the connector creates false parataxis or collapses sentence-length CV into a `-했다` streak (`revision.md`).
-  3. Trailing emotion glosses after a scene already shows the beat.
-- **One feature, one action**: Do not stack synonymous modifiers (`아름답고 눈부신`, `웅장하고 거대한`) or repeat the same gesture inside two clauses. Pick one concrete sensory trait tied to action, and put one core action per sentence.
-- **Ending variation without forcing it**: When three or more sentences end the same way, invert subject/predicate order, drop an already-known subject, or use a noun/connective ending. Leave intentional parallel lists alone; natural flow beats mechanical variety.
-- **Rhythm by tension**: Cut short for shock, threat, or pivot lines; leave breathing room before and after key dialogue; expand into a connective-ending long sentence for observation, tension build, or interiority.
-- **Copy-and-paste (portability) test**: For any paragraph, ask whether it could drop almost unchanged into another work on the same premise. If yes, it is filler; replace it with something specific to this character, place, object, or mistake.
-- **Rewrite means re-placing, not just cutting**: After stripping fluff, restore warmth, edge, or one concrete visual image so the prose does not read cold and mechanical.
+## 2. Character, Staging & Knowledge Isolation
 
-## 2. Character, staging, and causality
-
-- **Behavior rules over trait adjectives**: Convert character descriptors ("cold", "kind", "cautious") into conditional action rules (what they do first under pressure, what they withhold, what habit betrays them). That prevents flat, preach-y, or doll-like protagonists.
-- **Opening hook / information gap**: Invite the second sentence with a specific scene fact, concrete tension, or unanswered question—never a premise summary.
-- **Ending without a moral**: Close on a concrete image, act, or unresolved consequence instead of summarizing themes or chasing a quotable closing line.
-- **Foreground framing (dirty frame)**: When introducing a scene, anchor the reader through a partial barrier or vantage point (a shoulder, doorframe, pillar, window edge) so it feels witnessed from inside the room rather than recited from a stage list.
-- **Dynamic knowledge isolation**: Maintain an up-to-date handoff record per locked scene tracking timeline, held items, and **which supporting character was present and knows each fact vs. still does not know**. Never let absent characters behave like omniscient outline readers.
-- **Interactive / story-chat boundary**: Never write, assume, or confirm the reader-character's speech, action, or emotion. Reflect only what is observed, stated, or reasonably inferred; never turn speculation into canon fact. Keep scenes moving forward through NPC acts, dialogue, new information, and environmental change rather than stalling in loops.
-
-## 3. AI-assisted skill and prompt hygiene
-
-- **Positive exits beside prohibitions**: Do not stack only "never do X" rules; accumulated bans push models into stranger failure modes. Pair every major ban with the concrete positive replacement (show via prop/body/dialogue), and rewrite whole sentences rather than patching single banned words.
-- **Isolate per-book patches**: Keep project-specific fixes inside the project directory, never in shared reusable skills. Otherwise stale fixes dilute attention and leak one work's opening pattern into the next.
-- **Small revision windows**: Audit and refine 1 to 3 scenes per pass rather than skimming ten at once.
-- **Minimal harness instructions**: State goal, hard boundaries, and verification method clearly; prune obsolete patches written for older model weaknesses so instructions stay sharp rather than bloating cost and noise.
+- **Conditional behavior > trait adjectives**: Replace `"냉정하다"` with `"위기 시 질문에 답하기 전 물건부터 내민다"`.
+- **Dirty-frame entry**: Introduce a new room via a partial barrier (`문틈`, `기둥 너머`, `어깨 너머`) + 1 exit + 1 landmark on action.
+- **Strict knowledge isolation**: Track `present_cast` per beat; absent characters never reference facts learned off-screen.
+- **Interactive boundary**: Never write, assume, or confirm user speech, thought, or choice; end turns on NPC act or world fact.
+- **Positive rules + small windows**: Pair prohibitions with concrete prop/body exits, isolate book-specific `custom_slop_patterns` in project `craft_thresholds.json`, and revise 1-3 scenes per pass.

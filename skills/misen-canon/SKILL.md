@@ -1,6 +1,6 @@
 ---
 name: misen-canon
-description: "Use when a serialized story or webtoon needs one source of truth: continuity and timeline checks, character facts, foreshadowing payoffs, exact-quote checks, or an optional recurring 3D room whose props prose and pictures must both obey. MUST use for 설정집, 세계관, 인물 설정, 연속성, 고증, 타임라인, 설정 충돌, 복선 회수, 인용 원문 대조, 방 구조 고정, 소품 위치, 배경이 컷마다 달라져, series bible, character sheet, timeline, continuity check, foreshadowing ledger, room layout, stage plate. Keeps eight local Markdown canon packs (optional private NotebookLM mirror) and optional 3D room layouts. Not for drafting scenes (misen-prose) or art (misen-scene)."
+description: "Manage 8-pack Markdown canon vaults (optional private NotebookLM mirror) and optional 3D room stage layouts for serialized stories and webtoons. Use for 설정집, 세계관, 인물 설정, 연속성, 타임라인, 설정 충돌, 복선 회수, 인용 원문 대조, 방 구조 고정, 소품 위치, series bible, continuity check, foreshadowing ledger, room layout, stage plate. Not for drafting prose (misen-prose) or scene art (misen-scene)."
 ---
 
 # misen-canon

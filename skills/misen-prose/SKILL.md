@@ -1,6 +1,6 @@
 ---
 name: misen-prose
-description: Plan, draft, revise, simulate and release Korean web novels and 크랙 story-chat bots with misen (cards, four passes, AI-slop lint, crack simulate, local project state). Use for 웹소설 써줘, 퇴고, 대사가 다 똑같아, 캐릭터챗/봇 등록, 키워드북, 시뮬레이션, or AI-sounding narration in a misen project. Always use when a project contains scene_cards.json, RULES.md+SETTING_DICT.md, or .misen.json. Not for polishing outside misen, canon packs (misen-canon), images (misen-scene).
+description: "Plan, draft, revise, simulate, and release Korean web novels and 크랙 story-chat bots in misen projects (scene_cards.json, RULES.md+SETTING_DICT.md, .misen.json). Use for 웹소설 써줘, 4-Pass 퇴고, 대사가 다 똑같아, 캐릭터챗/봇 등록, 키워드북, 시뮬레이션, AI 티 윤문. Not for canon packs (misen-canon) or scene art (misen-scene)."
 ---
 
 # misen-prose

@@ -1,32 +1,21 @@
-# Character consistency
+# Character consistency (`--identity-lock`)
 
-Reference adapter, SnapRef and LoRA are defined in `commands.md`, Node and model terms.
+```text
+python "<skill_dir>/scripts/misen.py" scene prompt-lint --character "<tags>" --costume "<tags>" --background "<tags>" --identity-lock lock.json --char-id <id> --outfit <key>
+```
 
-## Contract
+## Method Selection & Lock Discipline
 
-`python "<skill_dir>/scripts/misen.py" scene prompt-lint --character "<tags>" --costume "<tags>" --background "<tags>" --identity-lock lock.json --char-id <id> --outfit <key>`
-- Exit 0 pass, 1 omission or drift, 2 input error.
-- Gate: an identity lock per character holds hair tokens, eye tokens, outfits, an adult-proportion token (`adult woman`, never a head-count ratio) and forbidden-drift tokens; the linter flags omissions and drift. Appearance goes in tag slots only (`references/anima-prompts.md`).
-- `scene template-show <template>` tells whether the profile has the reference adapter in `verified_capabilities`.
-
-## Decisions
-
-- Three to five outfits per character, matched to story paths; fix one 2:3 full-body anchor per outfit. Even a default outfit without a visual anchor drifts (buckle counts, sword grips) once guides overlap.
-- Record four lines for every first-pass success: pose, camera distance and hand frame share, hand position and contact prop, reference or seed. Collect five proven poses per character and outfit and mass-produce from those before experimenting.
-
-| Condition | Choice | Why |
+| Planned volume & outfit complexity | `identity_method` | Rule |
 |---|---|---|
-| outfit describable by tags and fewer than about 30 planned cuts | reference adapter v2 (SnapRef for two-up stitching) plus one Stage-0 anchor | no training or extra LoRA prep |
-| asymmetric tailored outfit, emblems tags cannot carry, or about 35 or more cuts | LoRA training on Colab (`references/colab-and-batch.md`) | prompt drift beats reference hold; emblems flip left-right |
-| in between | start with the adapter and measure 6 cuts | switch to LoRA if the same-part drift is a blocker on two or more cuts |
+| Tag-describable outfit, `< 30` cuts | RefAdapter v2 / SnapRef + 1 `2:3` full-body Stage-0 anchor per outfit | `ref_guidance = 1.0` (`> 1.0` clamps `ref_end <= 0.60`, Guard 2) |
+| Asymmetric tailoring, emblems, `>= 35` cuts | Base-model LoRA (`rank 32`, `lr 2e-5`, `colab-and-batch.md`) | Extra LoRA sum `<= 0.75` on merged styles; keep trigger case exact |
+| `30..35` cuts or uncertain drift | Measure 6 adapter cuts first | Train LoRA if same-part drift blocks `>= 2` cuts |
 
-- Record the choice as `identity_method` in the character canon pack. Base-only profiles without adapter wiring cannot carry reference consistency (guard 7 in `references/graph-guards.md`): move to an Anima profile or train.
-- Do not mass-produce (`> 6` cuts) with `style_ref_mode="none"` when neither a reference adapter/SnapRef nor a trained character/style LoRA is active; text-only multi-LoRA stacks drift across lighting and locations.
-- Reference strength: 1P default `ref_guidance` 1.0; above 1.0 forces `ref_end <= 0.60` (guard 2).
-- Training: rank 32 starts at lr 2e-5, train on the base model, creative non-identifying data only. Extra LoRA sum on an already-merged style starts at or under 0.75. Template trigger tokens are inserted verbatim.
+- Cap at `3..5` path-bound outfits per character, each with one approved `2:3` anchor; reuse 5 proven `(pose, distance, hand_share, prop)` recipes before experimenting.
+- Lock JSON enforces hair/eye tokens, outfit key, adult-proportion tag (`adult woman`), and forbidden-drift tokens in tag slots only (`anima-prompts.md`).
+- Never mass-produce (`> 6` cuts) under `style_ref_mode="none"` without either RefAdapter/SnapRef or a character/style LoRA.
 
 ## NEVER
 
-- Train the LLM adapter (`llm_adapter_lr` above 0): it shifts how every prompt is read, not just the character.
-- Lower-case a template trigger token in a training caption or prompt: it stops triggering.
-- Describe appearance in prose next to a reference lock: see SKILL.md NEVER.
+- Set `llm_adapter_lr > 0` during LoRA training, lower-case template triggers, or repeat appearance tags in spatial prose beside a reference lock.

@@ -227,14 +227,15 @@ def make_source(root: Path) -> Path:
     """A minimal plugin source folder with files that must and must not be copied."""
     files = {
         "plugin.json": json.dumps({"name": "misen", "version": misen.__version__}),
+        "hooks.json": "{}", "hooks/hook_guard.py": "x = 1\n",
         ".claude-plugin/plugin.json": "{}", ".claude-plugin/marketplace.json": "{}",
         ".codex-plugin/plugin.json": json.dumps({"version": misen.__version__}),
         ".agents/plugins/marketplace.json": "{}",
         "agents/a.md": "agent", "skills/s/SKILL.md": "skill", "misen/__init__.py": "", "misen/mod.py": "x = 1\n",
         "pyproject.toml": "[project]\n", "LICENSE": "MIT", "README.md": "readme",
         "misen/__pycache__/mod.cpython-314.pyc": "pyc", "misen/tests/t.py": "t", "tests/x.py": "t",
-        ".git/config": "g", ".misen-vault/ledger.jsonl": "v", ".venv/pyvenv.cfg": "v", "notes/x.md": "d",
-        "notes.txt": "n",
+        ".git/config": "g", ".misen-vault/ledger.jsonl": "v", ".misen/telemetry.jsonl": "t",
+        ".venv/pyvenv.cfg": "v", "notes/x.md": "d", "notes.txt": "n",
     }
     for name, text in files.items():
         path = root / name
@@ -244,9 +245,9 @@ def make_source(root: Path) -> Path:
 
 
 SYNTHETIC_PAYLOAD = {
-    "plugin.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
-    ".agents/plugins/marketplace.json", "agents/a.md", "skills/s/SKILL.md", "misen/__init__.py", "misen/mod.py",
-    "pyproject.toml", "LICENSE", "README.md",
+    "plugin.json", "hooks.json", "hooks/hook_guard.py", ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json",
+    "agents/a.md", "skills/s/SKILL.md", "misen/__init__.py", "misen/mod.py", "pyproject.toml", "LICENSE", "README.md",
 }
 
 
@@ -519,14 +520,18 @@ class InstallerExecutionTests(InstallerCase):
 
     def test_real_source_payload_is_complete_and_clean(self) -> None:
         names = {rel for rel, _ in installer.payload_files(ROOT)}
-        for required in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "pyproject.toml",
-                         "LICENSE", "misen/__init__.py", "misen/roles/showrunner.md", "agents/prose-critic.md",
-                         "skills/misen-canon/SKILL.md", ".agents/plugins/marketplace.json",
+        for required in ("plugin.json", "hooks.json", "hooks/hooks.json", "hooks/hook_guard.py",
+                         ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "pyproject.toml",
+                         "LICENSE", "misen/__init__.py", "misen/hook_guard.py", "misen/roles/showrunner.md",
+                         "agents/prose-critic.md", "skills/misen-canon/SKILL.md", ".agents/plugins/marketplace.json",
                          "misen/profiles/schemas/project_manifest.schema.json"):
             self.assertIn(required, names)
+        for hook_file in ("hooks.json", "hooks/hooks.json"):
+            self.assertNotRegex((ROOT / hook_file).read_text(encoding="utf-8"),
+                                r"(?<![A-Za-z])[A-Za-z]:[\\/]|/home/|/Users/", hook_file)
         for name in names:
             parts = set(name.split("/"))
-            self.assertFalse(parts & {".git", "__pycache__", "tests", ".misen-vault", ".venv"}, name)
+            self.assertFalse(parts & {".git", "__pycache__", "tests", ".misen-vault", ".misen", ".venv"}, name)
             self.assertFalse(name.endswith(".pyc"), name)
         self.assertEqual(installer.validate_source(ROOT), [])
 

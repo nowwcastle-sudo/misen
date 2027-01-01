@@ -1,42 +1,29 @@
 # Command index and node terms
 
-Look-up file: load it only to find an argument or a node term. Decisions, gates and failure handling live in the reference named in the last column.
+`python "<skill_dir>/scripts/misen.py" scene <command> ...` (JSON; exit `0` pass, `1` defect/blocked, `2` input error, `3` `qa` pending or `studio` ComfyUI unavailable).
 
-## Contract
+## Command Matrix
 
-Every command is `python "<skill_dir>/scripts/misen.py" scene <command> ...` and prints JSON; `--out <file>` (`--report` for `colab`) also writes it. `--help` on any command prints the full flag list.
-Exit 0 pass, 1 defect or blocked, 2 input error. Exit 3 exists only for `qa` (Gate 1A evidence pending) and `studio` (ComfyUI unreachable or its node contract differs).
-
-| Command | Required, then common optional arguments | Details |
+| Command | Key arguments | Reference |
 |---|---|---|
 | `preflight` | `[--url] [--comfy-root] [--models-root] [--template-profile]` | `colab-and-batch.md` |
-| `canon` | `--tags`; `[--prose] [--shot-kind 1p\|2p\|empty_3d] [--template-profile] [--character-tag] [--weight-policy clamp\|error]` | `anima-prompts.md` |
-| `prompt-lint` | `--character --costume --background` (not needed with `--forbid-expression-clones --plan` alone); `[--canonicalize] [--identity-lock --char-id --outfit] [--release-track --asset-manifest]` | `anima-prompts.md`, `consistency.md` |
-| `template-show` | `<template>`; `[--full]` | `anima-prompts.md` |
-| `template-validate` | none | `anima-prompts.md` |
-| `template-rights` | `--template --release-track`; `[--asset-manifest]` | `rights-and-licensing.md` |
-| `template-audit-licenses` | `[--models-root] [names ...]` | `rights-and-licensing.md` |
-| `guard` | `--graph --template-profile`; `[--strict] [--allow-candidates] [--out fixed.json]` | `graph-guards.md` |
-| `plan` | `--plan --phase gate_a\|gate_b` | `colab-and-batch.md` |
-| `studio` | `--plan --phase`; `[--url] [--resume] [--qa-receipt]` | `colab-and-batch.md` |
-| `colab` | `--task`; dry run by default; live needs `--live --billing-approved --max-compute-units --max-wall-minutes` | `colab-and-batch.md` |
-| `composite` | `--plate --character --mask --out`; `[--stage-manifest --object-id --foreground-color --contact-ao]` | `compositing.md` |
-| `inpaint-check` | `--original --result --mask`; `[--crop x0,y0,x1,y1] [--passes]` | `hands-inpaint.md` |
-| `qa` | one of `--image`, `--batch-dir`, `--calibrate`; `[--kind] [--gate-1a --relative-baseline --anatomy-boxes --holistic-verdict --lightbox-out --embed]` | `qa.md` |
-| `typeset` | `--image --title --out [--size WxH]`, or `--plan --phase` | `typesetting-and-delivery.md` |
-| `encode-webp` | `--input --out`; `[--require-lossless] [--max-bytes]` | `typesetting-and-delivery.md` |
-| `stage` | optional 3D room plates | sibling skill `misen-canon` |
+| `canon` | `--tags [--prose] [--shot-kind 1p\|2p\|empty_3d] [--template-profile]` | `anima-prompts.md` |
+| `prompt-lint` | `--character --costume --background` or `--forbid-expression-clones --plan`; `[--identity-lock --char-id --outfit]` | `anima-prompts.md`, `consistency.md` |
+| `template-show` / `template-validate` | `<template> [--full]` / `(none)` | `anima-prompts.md` |
+| `template-rights` / `template-audit-licenses` | `--template --release-track [--asset-manifest]` / `[--models-root]` | `rights-and-licensing.md` |
+| `guard` | `--graph --template-profile [--strict] [--allow-candidates] [--out]` | `graph-guards.md` |
+| `plan` / `studio` | `--plan --phase gate_a\|gate_b [--probe-server]` / `[--url --resume --qa-receipt]` | `colab-and-batch.md` |
+| `colab` | `--task [--live --billing-approved --max-compute-units --max-wall-minutes]` | `colab-and-batch.md` |
+| `composite` / `inpaint-check` | `--plate --character --mask --out` / `--original --result --mask [--crop]` | `compositing.md`, `hands-inpaint.md` |
+| `qa` | `--image\|--batch-dir\|--calibrate [--gate-1a --relative-baseline --anatomy-boxes --holistic-verdict --grid-out]` | `qa.md` |
+| `record-owner-verdict` | `--image --verdict PASS\|REJECT --summary ... [--out *.holistic.json]` (owner-only HMAC) | `qa.md` |
+| `typeset` / `encode-webp` | `--image --title --out [--preset --badge --font-role --allow-ui-overlap]` / `--input --out --require-lossless` | `typesetting-and-delivery.md` |
+| `stage` | `--stage-spec --out` / `--verify-manifest` | `misen-canon` |
 
-Outside `scene`: `project init|status|approve` and `release` (`misen-prose`); `rig show` and `rig doctor` (Ring 1 settings and the visual python).
+## Node & Model Terms
 
-## Node and model terms
-
-Each term is defined here only; the other references use the bare name.
-- LoRA: a small trained add-on that teaches the model one character, outfit or style.
-- Reference adapter v2: holds a character from a reference image. SnapRef: its stitch mode for two characters in one two-up frame.
-- LLLite: a lightweight ControlNet-style adapter that steers by depth or line art; its inpaint patch steers a redrawn region.
-- NAG, normalized attention guidance: a negative-guidance node that still works at CFG 1.
-- mod_w_profile: the weight profile of modulation guidance; `off` disables it.
-- Pixel decoder x2: a learned decode head that upscales 2x; the pixel head tap is the hook that feeds it.
-- Spectrum: a sampler patch that predicts some model steps to save time. SMC alpha: its adaptive CFG-correction gain.
-- Easy-cache: a step-caching node.
+- **LoRA**: character/outfit/style weight adapter. **RefAdapter v2 / SnapRef**: single-character / two-shot stitch reference conditioning.
+- **LLLite**: depth/lineart/inpaint structural patch (`end_percent <= 0.45`, 16-px crop alignment).
+- **NAG**: normalized attention negative guidance active at CFG 1. **`mod_w_profile`**: modulation guidance (`off` under RefAdapter).
+- **PixelDecoder x2 / PixelHeadTap**: calibration-only 2x decode head (production locks to `VAEDecode + Lanczos 2K`).
+- **Spectrum / SMC alpha / EasyCache**: step-forecasting sampler patch (`adaptive_smc_alpha: 0.2`; EasyCache disabled).

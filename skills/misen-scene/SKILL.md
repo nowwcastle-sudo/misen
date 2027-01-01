@@ -1,6 +1,6 @@
 ---
 name: misen-scene
-description: Generate, QA, add title and speech-bubble lettering to, and deliver anime scene art (webtoon covers, thumbnails, panels) with local ComfyUI and Anima. MUST use for prompt tidy-up, inpaint hands, character consistency, graph guard or node conflict, Stage-0 baseline QA, typeset, VP8L WebP, LoRA licence, Colab training - e.g. "웹툰 표지", "말풍선", "썸네일", "손 고치기", "캐릭터 일관성". Not for story text (misen-prose) or room layout (misen-canon).
+description: "Generate, QA, typeset, and deliver anime scene art (webtoon covers, thumbnails, panels) with local ComfyUI and Anima. Use for 웹툰 표지, 말풍선, 썸네일, 손 인페인트, 캐릭터 일관성, Stage-0 QA, VP8L WebP, LoRA 라이선스, Colab 학습. Not for story prose (misen-prose) or room layouts (misen-canon)."
 ---
 
 # misen-scene
