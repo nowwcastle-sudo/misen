@@ -6,11 +6,21 @@
   "author": {
     "name": "misen contributors"
   },
-  "license": "MIT",
-  "keywords": ["fiction", "prose", "scene", "canon", "story-chat"],
+  "license": "MIT-NC",
+  "keywords": [
+    "fiction",
+    "prose",
+    "scene",
+    "canon",
+    "story-chat"
+  ],
   "extensions": {
     "com.openai": {
-      "skills": ["./skills/misen-canon", "./skills/misen-prose", "./skills/misen-scene"],
+      "skills": [
+        "./skills/misen-canon",
+        "./skills/misen-prose",
+        "./skills/misen-scene"
+      ],
       "release_version": "1.1.0"
     }
   }
