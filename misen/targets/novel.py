@@ -24,10 +24,7 @@ class LedgerMismatch(ValueError):
 
 
 def _resolve_object_path(project: Path, raw_path: str | Path) -> Path:
-    base = project.resolve()
-    p = Path(raw_path)
-    rel: Path | str = p.resolve().relative_to(base) if p.is_absolute() and p.resolve().is_relative_to(base) else raw_path
-    return core_io.safe_resolve_under(base, rel, "object_path")
+    return core_io.safe_resolve_under(project, raw_path, "object_path")
 
 
 def approved_scene_texts(project_dir: Path) -> dict[str, dict]:

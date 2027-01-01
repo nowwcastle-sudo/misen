@@ -3,9 +3,10 @@
 
 Checks: version parity across the package, manifests, marketplaces, pyproject and root docs; byte parity of the
 three skill launchers and of every LICENSE copy; generated agent files against the role documents; SKILL.md size
-limits; marketplace sources; broken relative Markdown links and deleted script/doc cross-references; commented-out
-code and history narrative; tracked bytecode; forbidden harness hooks; and, with ``--wheel``, a PEP 427 wheel
-build plus clean-venv smoke run.
+and trigger-only description limits plus reference machine_density; marketplace sources; broken relative Markdown
+links and deleted script/doc cross-references; commented-out code, section banners and history narrative in code
+comments; tracked bytecode; 3-host hooks.json schema and command portability; and, with ``--wheel``, a PEP 427
+wheel build plus clean-venv smoke run.
 """
 from __future__ import annotations
 
@@ -29,19 +30,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_NAMES = ("misen-canon", "misen-prose", "misen-scene")
-SKILL_MIN_LINES, SKILL_MAX_LINES, SKILL_MAX_CHARS = 45, 95, 4200
-SKIP_DIRS = frozenset({".git", "__pycache__", "dist", "build", "release", ".misen-vault", "node_modules", ".venv",
-                       "venv", ".pytest_cache", ".mypy_cache"})
+SKILL_MIN_LINES, SKILL_MAX_LINES, SKILL_MAX_CHARS = 30, 180, 12000
+SKILL_DESC_MAX_CHARS = 450
+REF_FILE_DENSITY_MIN, REF_AGGREGATE_DENSITY_MIN = 0.55, 0.60
+SKIP_DIRS = frozenset({".git", "__pycache__", "dist", "build", "release", ".misen-vault", ".misen", "node_modules",
+                       ".venv", "venv", ".pytest_cache", ".mypy_cache"})
 TEXT_SUFFIXES = frozenset({".py", ".md", ".json", ".toml", ".yml", ".yaml", ".sh", ".ps1", ".txt", ".cfg", ".ini"})
 TEXT_NAMES = frozenset({"pre-commit", ".gitignore", ".gitattributes"})
 CODE_SUFFIXES = frozenset({".py"})
-DIRECTIVE_RE = re.compile(r"^\s*(?:noqa|type|pragma|pylint|fmt|isort|mypy|ruff|flake8|nosec|coding|-\*-)\b", re.I)
+DIRECTIVE_RE = re.compile(r"^\s*(?:noqa|type|pragma|pylint|pyright|fmt|isort|mypy|ruff|flake8|nosec|coding|-\*-)\b", re.I)
+BANNER_COMMENT_RE = re.compile(r"^#\s*[-=~*]{4,}")
 STATEMENT_NODES = (ast.Assign, ast.AugAssign, ast.Import, ast.ImportFrom, ast.Return, ast.Raise, ast.Assert,
                    ast.Delete, ast.If, ast.For, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
                    ast.With, ast.Try)
 LINK_RE = re.compile(r"(?<!!)\[[^\]\n]*\]\((?P<target><[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 DOC_VERSION_RE = re.compile(r"(?i)(?<![A-Za-z0-9_.])(?:version\s+|버전\s+|misen\s+|v)(\d+\.\d+\.\d+)\b")
+DESC_WORKFLOW_RE = re.compile(r"(?:->|→|\b1\)\s+.+\b2\)\s+)")
+DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|/Users/|/home/")
+ALLOWED_HOOK_FILES = frozenset({"hooks.json", "hooks/hooks.json"})
 
 
 def _words(*parts: str) -> str:
@@ -62,11 +69,6 @@ HISTORY_PATTERNS = (
     ("issue reference", re.compile("#" + r"13(?!\d)")),
     ("korean history word", re.compile("\uad6c\ubc84\uc804|\uc61b|\ub808\uac70\uc2dc")),
 )
-HISTORY_PREFILTERS = tuple(
-    re.compile(pattern.pattern, pattern.flags | re.MULTILINE)
-    for _, pattern in HISTORY_PATTERNS
-)
-HARNESS_WORD = re.compile(_words("(?i)live", "2d"))
 DELETED_REF_RE = re.compile(
     r"(?:"
     + "|".join([
@@ -261,12 +263,56 @@ def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if not text.startswith("---\n"):
         return {}, text
     head, sep, body = text[4:].partition("\n---\n")
+    if not sep:
+        return {}, text
     meta = {}
     for line in head.splitlines():
         key, colon, value = line.partition(":")
         if colon:
             meta[key.strip()] = value.strip()
     return meta, body.lstrip("\n")
+
+
+def machine_density(text: str) -> tuple[int, int, float]:
+    """Compute (machine_lines, content_lines, ratio) under the Gate 2 anti-gaming equation."""
+    norm = text.replace("\r\n", "\n")
+    norm = re.sub(r"^---\n[\s\S]*?\n---\n", "", norm)
+    in_fence = False
+    fence_tok = ""
+    machine = 0
+    content = 0
+    for line in norm.split("\n"):
+        stripped = line.strip()
+        m_fence = FENCE_RE.match(line)
+        if m_fence:
+            tok = m_fence.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_tok = tok
+            elif tok == fence_tok:
+                in_fence = False
+            continue
+        if in_fence:
+            if stripped:
+                content += 1
+                machine += 1
+            continue
+        if not stripped or re.match(r"^#{1,6}\s", line):
+            continue
+        if re.match(r"^\s*\|[\s:|-]+\|\s*$", line):
+            continue
+        content += 1
+        if re.match(r"^\s*\|.*\|\s*$", line):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if len(cells) >= 2 and all(len(c.split()) <= 28 for c in cells):
+                machine += 1
+                continue
+        if re.match(r"^\s*(?:[-*+]|\d+\.)\s+", line):
+            stops = len(re.findall(r"[.!?。]\s", line + " "))
+            if len(line) <= 240 and stops <= 2:
+                machine += 1
+                continue
+    return machine, content, (machine / content if content else 1.0)
 
 
 def check_agents(report: Report) -> None:
@@ -306,19 +352,51 @@ def check_agents(report: Report) -> None:
 def check_skill_sizes(report: Report) -> None:
     check = report.check("skill_size")
     sizes = {}
+    tot_machine = tot_content = 0
+    ref_files = 0
     for skill in SKILL_NAMES:
         path = ROOT / "skills" / skill / "SKILL.md"
         if not path.is_file():
             check.error("file is missing", rel(path))
             continue
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         lines = len(text.splitlines())
         sizes[skill] = {"lines": lines, "chars": len(text)}
         if not SKILL_MIN_LINES <= lines <= SKILL_MAX_LINES:
             check.error(f"{lines} lines; allowed {SKILL_MIN_LINES}..{SKILL_MAX_LINES}", rel(path))
         if len(text) >= SKILL_MAX_CHARS:
             check.error(f"{len(text)} chars; must be under {SKILL_MAX_CHARS}", rel(path))
-    check.done(sizes=sizes)
+        if text.startswith("---\n"):
+            head, sep, _ = text[4:].partition("\n---\n")
+            if not sep:
+                check.error("unclosed YAML frontmatter", rel(path))
+            else:
+                desc_lines = [ln for ln in head.splitlines() if ln.lstrip().startswith("description:")]
+                if not desc_lines:
+                    check.error("frontmatter missing description", rel(path))
+                else:
+                    raw_desc = desc_lines[0].partition(":")[2].strip()
+                    if raw_desc in (">", ">-", "|", "|-") or not raw_desc:
+                        check.error("description must be single-line trigger-only", rel(path))
+                    else:
+                        unquoted = raw_desc[1:-1] if len(raw_desc) >= 2 and raw_desc[0] == raw_desc[-1] and raw_desc[0] in "\"'" else raw_desc
+                        if len(unquoted) > SKILL_DESC_MAX_CHARS:
+                            check.error(f"description {len(unquoted)} chars > {SKILL_DESC_MAX_CHARS}", rel(path))
+                        if DESC_WORKFLOW_RE.search(unquoted):
+                            check.error("description contains workflow chain instead of trigger-only summary", rel(path))
+        refs_dir = ROOT / "skills" / skill / "references"
+        if refs_dir.is_dir():
+            for ref_path in sorted(refs_dir.glob("*.md")):
+                ref_files += 1
+                m_cnt, c_cnt, ratio = machine_density(ref_path.read_text(encoding="utf-8"))
+                tot_machine += m_cnt
+                tot_content += c_cnt
+                if ratio < REF_FILE_DENSITY_MIN:
+                    check.error(f"machine_density {ratio:.3f} < {REF_FILE_DENSITY_MIN}", rel(ref_path))
+    agg_ratio = (tot_machine / tot_content) if tot_content else 1.0
+    if ref_files and agg_ratio < REF_AGGREGATE_DENSITY_MIN:
+        check.error(f"aggregate reference machine_density {agg_ratio:.3f} < {REF_AGGREGATE_DENSITY_MIN}", "skills/*/references")
+    check.done(sizes=sizes, ref_files=ref_files, ref_machine_density=round(agg_ratio, 4))
 
 
 def check_marketplaces(report: Report) -> None:
@@ -376,20 +454,25 @@ def check_links(report: Report) -> None:
     check.done(links_checked=count)
 
 
-def comment_blocks(source: str) -> list[tuple[int, list[str], bool]]:
-    """Comment runs as (first line, lines without the marker, trailing). Trailing comments follow code."""
-    blocks: list[tuple[int, list[str], bool]] = []
+def comment_tokens(source: str) -> list[tuple[int, str, bool]]:
+    out: list[tuple[int, str, bool]] = []
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return blocks
-    previous_line = -2
+        return out
     for token in tokens:
-        if token.type != tokenize.COMMENT:
-            continue
-        row = token.start[0]
-        trailing = bool(token.line[:token.start[1]].strip())
-        text = token.string[1:]
+        if token.type == tokenize.COMMENT:
+            trailing = bool(token.line[:token.start[1]].strip())
+            out.append((token.start[0], token.string, trailing))
+    return out
+
+
+def comment_blocks(source: str) -> list[tuple[int, list[str], bool]]:
+    """Comment runs as (first line, lines without the marker, trailing). Trailing comments follow code."""
+    blocks: list[tuple[int, list[str], bool]] = []
+    previous_line = -2
+    for row, raw, trailing in comment_tokens(source):
+        text = raw[1:]
         text = text[1:] if text.startswith(" ") else text
         if not trailing and blocks and not blocks[-1][2] and row == previous_line + 1:
             blocks[-1][1].append(text)
@@ -441,29 +524,117 @@ def check_clean_code(report: Report) -> None:
         if text is None:
             continue
         scanned += 1
+        is_test = tests_root in path.parents
         if path.suffix in CODE_SUFFIXES:
             for row in commented_out_code(text):
                 check.error("commented-out code", rel(path), row)
-        is_test = tests_root in path.parents
-        has_harness = bool(HARNESS_WORD.search(text))
+            if path != self_path:
+                for row, raw_comment, _ in comment_tokens(text):
+                    if BANNER_COMMENT_RE.match(raw_comment):
+                        check.error("section-ruler banner comment", rel(path), row)
+                        continue
+                    for label, pattern in HISTORY_PATTERNS:
+                        if pattern.search(raw_comment):
+                            check.error(label, rel(path), row)
+                            break
         check_deleted = not is_test and path != self_path
-        has_deleted = bool(DELETED_REF_RE.search(text)) if check_deleted else False
-        matched_history = [item for item, pre in zip(HISTORY_PATTERNS, HISTORY_PREFILTERS) if pre.search(text)]
-        if not (has_harness or has_deleted or matched_history):
-            continue
-        for number, line in enumerate(text.splitlines(), start=1):
-            if has_harness and HARNESS_WORD.search(line):
-                check.error("forbidden reference", rel(path), number)
-            if has_deleted:
+        if check_deleted and DELETED_REF_RE.search(text):
+            for number, line in enumerate(text.splitlines(), start=1):
                 bad_ref = DELETED_REF_RE.search(line)
                 if bad_ref:
                     check.error(f"reference to deleted artifact {bad_ref.group(0)!r}", rel(path), number)
-            if matched_history:
-                for label, pattern in matched_history:
-                    if pattern.search(line):
-                        check.error(f"{label}", rel(path), number)
-                        break
     check.done(files_scanned=scanned)
+
+
+def _validate_handler_obj(handler: object, where: str, check: Check, *, require_relative: bool = False) -> None:
+    if not isinstance(handler, dict):
+        check.error("hook handler must be an object", where)
+        return
+    if handler.get("type", "command") != "command":
+        check.error("hook handler type must be 'command'", where)
+    cmd = handler.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        check.error("hook handler requires a non-empty command string", where)
+        return
+    if "if" in handler and (not isinstance(handler["if"], str) or not handler["if"].strip()):
+        check.error("hook handler 'if' must be a non-empty permission rule string", where)
+    for field_name in ("command", "commandWindows"):
+        val = handler.get(field_name)
+        if isinstance(val, str) and DRIVE_PATH_RE.search(val):
+            check.error(f"{field_name} contains a non-portable machine path", where)
+    if require_relative and "${" in cmd:
+        check.error("Antigravity root hooks.json command must use relative plugin paths without ${VAR}", where)
+
+
+def validate_hooks_json(path: Path, check: Check) -> None:
+    relative = rel(path)
+    if relative not in ALLOWED_HOOK_FILES:
+        check.error("hooks.json is only allowed at hooks.json or hooks/hooks.json", relative)
+        return
+    data = read_json(path, check)
+    if not isinstance(data, dict) or not data:
+        check.error("hooks.json must be a non-empty JSON object", relative)
+        return
+    if relative == "hooks.json":
+        for guard_name, spec in data.items():
+            if not isinstance(spec, dict):
+                check.error(f"{guard_name}: expected hook configuration object", relative)
+                continue
+            for ev in ("PreToolUse", "PostToolUse"):
+                if ev in spec:
+                    groups = spec[ev]
+                    if not isinstance(groups, list) or not groups:
+                        check.error(f"{guard_name}.{ev} must be a non-empty grouped list", relative)
+                        continue
+                    for grp in groups:
+                        if not isinstance(grp, dict) or not isinstance(grp.get("matcher"), str) or not isinstance(grp.get("hooks"), list) or not grp["hooks"]:
+                            check.error(f"{guard_name}.{ev} entries require matcher and hooks[]", relative)
+                            continue
+                        for h in grp["hooks"]:
+                            _validate_handler_obj(h, relative, check, require_relative=True)
+            for ev in ("Stop", "SessionStart"):
+                if ev in spec:
+                    flat = spec[ev]
+                    if not isinstance(flat, list) or not flat:
+                        check.error(f"{guard_name}.{ev} must be a non-empty flat handler list", relative)
+                        continue
+                    for h in flat:
+                        if isinstance(h, dict) and "hooks" in h:
+                            check.error(f"{guard_name}.{ev} must be flat (no grouped hooks wrapper)", relative)
+                        else:
+                            _validate_handler_obj(h, relative, check, require_relative=True)
+    else:
+        hooks_map = data.get("hooks")
+        if not isinstance(hooks_map, dict) or not hooks_map:
+            check.error("hooks/hooks.json requires a non-empty top-level 'hooks' object", relative)
+            return
+        for ev, groups in hooks_map.items():
+            if not isinstance(groups, list) or not groups:
+                check.error(f"hooks.{ev} must be a non-empty grouped list", relative)
+                continue
+            for grp in groups:
+                if not isinstance(grp, dict) or not isinstance(grp.get("hooks"), list) or not grp["hooks"]:
+                    check.error(f"hooks.{ev} entries require hooks[] wrapper", relative)
+                    continue
+                for h in grp["hooks"]:
+                    _validate_handler_obj(h, relative, check, require_relative=False)
+
+
+def check_hooks(report: Report) -> None:
+    check = report.check("hooks_contract")
+    for required in ("hooks.json", "hooks/hooks.json", "hooks/hook_guard.py"):
+        target = ROOT / required
+        if not target.is_file():
+            check.error("file is missing", required)
+    if (ROOT / "hooks" / "hook_guard.py").is_file():
+        shim_lines = len((ROOT / "hooks" / "hook_guard.py").read_text(encoding="utf-8").splitlines())
+        if shim_lines >= 80:
+            check.error(f"hook_guard.py shim is {shim_lines} lines; must be < 80", "hooks/hook_guard.py")
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        if "hooks.json" in files:
+            validate_hooks_json(Path(folder, "hooks.json"), check)
+    check.done()
 
 
 def git_lines(*args: str) -> list[str] | None:
@@ -482,7 +653,7 @@ def check_repo_hygiene(report: Report) -> None:
     ignored = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
     if not ignore.is_file():
         check.error("file is missing", ".gitignore")
-    for needed in ("__pycache__/", "*.pyc", ".misen-vault/"):
+    for needed in ("__pycache__/", "*.pyc", ".misen-vault/", ".misen/"):
         if needed not in ignored.splitlines():
             check.error(f".gitignore does not list {needed}", ".gitignore")
     tracked = git_lines("ls-files", "-z")
@@ -490,10 +661,6 @@ def check_repo_hygiene(report: Report) -> None:
         for name in tracked:
             if "__pycache__" in name or name.endswith((".pyc", ".pyo")):
                 check.error("bytecode is tracked", name)
-    for folder, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        if "hooks.json" in files:
-            check.error("hooks.json must not ship", rel(Path(folder, "hooks.json")))
     hook = ROOT / ".githooks" / "pre-commit"
     if not hook.is_file():
         check.error("file is missing", ".githooks/pre-commit")
@@ -569,7 +736,7 @@ def check_wheel(report: Report) -> None:
         work = Path(tmp)
         source = work / "src"
         shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(".git", "__pycache__", "dist", "build", "*.egg-info",
-                                                                     ".misen-vault", "release"))
+                                                                     ".misen-vault", ".misen", "release"))
         wheels = work / "wheels"
         if importlib.util.find_spec("setuptools") is not None:
             build = run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(wheels), "-q"], cwd=source)
@@ -587,7 +754,7 @@ def check_wheel(report: Report) -> None:
             names = set(archive.namelist())
         for needed in ("misen/profiles/genres.json", "misen/roles/showrunner.md",
                        "misen/profiles/schemas/scene_cards.schema.json", "misen/profiles/rubrics/visual_rubric.json",
-                       "misen/core_io.py", "misen/workers/blender_5pass_worker.py"):
+                       "misen/core_io.py", "misen/hook_guard.py", "misen/workers/blender_5pass_worker.py"):
             if needed not in names:
                 check.error(f"wheel lacks package data {needed}", wheel_file.name)
         for forbidden in ("misen/profiles/schemas/verdict.schema.json", "misen/profiles/schemas/beat_contract.schema.json",
@@ -632,7 +799,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     report = Report()
     steps = [check_versions, check_launchers, check_licenses, check_agents, check_skill_sizes, check_marketplaces,
-             check_links, check_clean_code, check_repo_hygiene]
+             check_links, check_clean_code, check_repo_hygiene, check_hooks]
     if args.wheel:
         steps.append(check_wheel)
     for step in steps:

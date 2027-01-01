@@ -50,7 +50,7 @@ PARAMETER_KEYWORDS = ("parameters", "invokeai_metadata", "sd-metadata", "sd_meta
 SENSITIVE_BASENAME_RE = re.compile(
     r"^(?:\.env(?!\.(?:example|sample|template)$)(?:\..*)?|.*\.(?:pem|p12|pfx|key)|id_(?:rsa|ed25519|ecdsa|dsa)"
     r"(?!\.pub)(?:\..*)?|rig_pointer\.json|credentials\.json|settings\.local\.json)$", re.I)
-SENSITIVE_SEGMENTS = (".misen-vault",)
+SENSITIVE_SEGMENTS = (".misen-vault", ".misen")
 
 
 def _placeholder_name(name: str) -> bool:

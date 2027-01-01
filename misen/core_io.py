@@ -176,7 +176,7 @@ def validate_identifier(value: str, label: str = "identifier") -> str:
 
 
 def safe_resolve_under(base: Path | str, relative: Path | str, label: str = "path") -> Path:
-    """Resolve ``relative`` strictly inside ``base``, blocking escapes, anchors, and escaping symlinks."""
+    """Resolve ``relative`` (or an already-resolved path inside ``base``) strictly under ``base``."""
     if not isinstance(relative, (str, os.PathLike)):
         raise ValueError(f"{label}: relative path required")
     rel_str = os.fspath(relative)
@@ -186,9 +186,23 @@ def safe_resolve_under(base: Path | str, relative: Path | str, label: str = "pat
         raise ValueError(f"{label}: NUL byte in path")
     rel_path = Path(rel_str)
     win_path = PureWindowsPath(rel_str)
-    if (
-        rel_path.is_absolute()
-        or rel_path.anchor
+    if win_path.drive and not win_path.is_absolute():
+        raise ValueError(f"{label}: absolute or anchored path is not allowed ({rel_str!r})")
+
+    base_path = Path(base)
+    base_resolved = base_path.resolve()
+    if rel_path.is_absolute():
+        if rel_path.is_relative_to(base_path):
+            rel_path = rel_path.relative_to(base_path)
+        elif rel_path.is_relative_to(base_resolved):
+            rel_path = rel_path.relative_to(base_resolved)
+        else:
+            cand_resolved = rel_path.resolve()
+            if not cand_resolved.is_relative_to(base_resolved):
+                raise ValueError(f"{label}: path escapes base directory ({rel_str!r})")
+            rel_path = cand_resolved.relative_to(base_resolved)
+    elif (
+        rel_path.anchor
         or rel_path.drive
         or win_path.is_absolute()
         or win_path.anchor
@@ -196,7 +210,6 @@ def safe_resolve_under(base: Path | str, relative: Path | str, label: str = "pat
     ):
         raise ValueError(f"{label}: absolute or anchored path is not allowed ({rel_str!r})")
 
-    base_resolved = Path(base).resolve()
     cur = base_resolved
     for part in rel_path.parts:
         if part in ("", "."):

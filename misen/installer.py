@@ -39,10 +39,10 @@ PLUGIN_ID = f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"
 HARNESSES = ("claude", "codex", "antigravity", "hermes")
 MARKER_FILE = ".misen-managed.json"
 MARKER_SCHEMA = "misen_install/1"
-PAYLOAD_ENTRIES = ("plugin.json", ".claude-plugin", ".codex-plugin", ".agents", "agents", "skills", "misen",
-                   "pyproject.toml", "LICENSE*", "README*", "AGENT_INSTALL.md", "PRIVACY.md", "TERMS.md",
-                   "THIRD_PARTY_NOTICES.md", "GLOSSARY.md", "docs")
-IGNORED_NAMES = frozenset({".git", "__pycache__", "tests", ".misen-vault", ".venv", "node_modules"})
+PAYLOAD_ENTRIES = ("plugin.json", "hooks.json", "hooks", ".claude-plugin", ".codex-plugin", ".agents", "agents",
+                   "skills", "misen", "pyproject.toml", "LICENSE*", "README*", "AGENT_INSTALL.md", "PRIVACY.md",
+                   "TERMS.md", "THIRD_PARTY_NOTICES.md", "GLOSSARY.md", "docs")
+IGNORED_NAMES = frozenset({".git", "__pycache__", "tests", ".misen-vault", ".misen", ".venv", "node_modules"})
 IGNORED_SUFFIXES = (".pyc", ".pyo")
 SOURCE_REQUIRED = ("plugin.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
                    ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json", "misen/__init__.py")
