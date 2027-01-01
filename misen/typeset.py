@@ -257,7 +257,7 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
     background.paste(Image.composite(overlay, bottom, alpha_strip), (0, start_y))
     draw = ImageDraw.Draw(background)
     chosen_font = Path(font_path) if font_path else resolve_font(effective_role)
-    needs_cjk = any(ord(ch) > 127 for ch in title) or (badge and any(ord(ch) > 127 for ch in badge))
+    needs_cjk = any(ord(ch) >= 0x1100 for ch in title) or (badge and any(ord(ch) >= 0x1100 for ch in badge))
     if chosen_font is None and needs_cjk:
         raise ValueError(f"한글 제목용 글꼴이 없습니다: rig.json typeset.font_paths.{effective_role}를 지정하세요.")
     font_bytes = chosen_font.read_bytes() if chosen_font else None
