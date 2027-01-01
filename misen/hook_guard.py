@@ -382,7 +382,7 @@ def _temp_hook_state_path() -> Path:
 
 
 def _session_root_key(session_id: str, root: Path) -> str:
-    rhash = core_io.sha256_bytes(os.path.normcase(os.path.abspath(root)).encode("utf-8"))[:12]
+    rhash = core_io.sha256_bytes(os.path.normcase(str(root.resolve(strict=False))).encode("utf-8"))[:12]
     return f"{session_id}:{rhash}"
 
 
@@ -436,7 +436,7 @@ def _record_session_mutation(ws_dir: Path, session_id: str, raw_paths: list[str]
         if root is None:
             continue
         try:
-            rel = Path(os.path.abspath(cand)).relative_to(Path(os.path.abspath(root))).as_posix()
+            rel = cand.resolve(strict=False).relative_to(root.resolve(strict=False)).as_posix()
         except ValueError:
             continue
         skey = _session_root_key(session_id, root)
