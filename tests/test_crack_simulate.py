@@ -156,7 +156,6 @@ class CrackSimulateTests(MisenTestCase):
         spec = load_spec()
         spec_path = write_json(self.tmp / "spec.json", spec)
 
-        # Unfired cuts: WARN (exit 0 normal, exit 1 --strict)
         unfired = [
             {"user": "안녕", "assistant": "등명실 창문 너머로 파도 소리가 들려온다."},
             {"user": "누구야", "assistant": "계단 아래쪽 문이 천천히 열리며 발소리가 멈춘다."},
@@ -171,14 +170,12 @@ class CrackSimulateTests(MisenTestCase):
         self.assertEqual(strict_code, 1)
         self.assertFalse(strict_rep["ok"])
 
-        # Ghost inline image ref: HARD FAIL
         ghost_img = [{"user": "확인", "assistant": "장면을 넘긴다 ![x](ghost_cut.webp)"}]
         ghost_img_path = write_json(self.tmp / "ghost_img.json", ghost_img)
         code, rep = self.run_cli_json("crack", "simulate", "--spec", str(spec_path), "--turns", "1", "--driver", str(ghost_img_path))
         self.assertEqual(code, 1)
         self.assertEqual(rep["checks"]["image_triggers"]["status"], "FAIL")
 
-        # Keywordbook simultaneous active cap overflow: HARD FAIL
         overflow_spec = load_spec()
         overflow_spec["keywordbook"].extend(
             {"name": f"단서{i}", "keywords": ["밤안개"], "prompt": f"메모 {i}"} for i in range(4)
@@ -191,7 +188,6 @@ class CrackSimulateTests(MisenTestCase):
         self.assertEqual(code, 1)
         self.assertEqual(rep["checks"]["image_triggers"]["status"], "FAIL")
 
-        # 0 non-cover/non-ending cuts: INFO/PASS (exit 0)
         no_cuts = load_spec()
         no_cuts["media_matrix"]["cuts"] = [{"asset_id": "cover", "kind": "cover"}]
         nc_path = write_json(self.tmp / "no_cuts.json", no_cuts)

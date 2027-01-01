@@ -26,7 +26,6 @@ from misen.core_io import (
     squash,
 )
 
-# Somatic nouns exempt from focal-subject dispersion (body-part anchoring is normal single-POV craft).
 SOMATIC_SUBJECT_NOUNS: frozenset[str] = frozenset({
     "손", "눈", "시선", "목소리", "숨", "호흡", "어깨", "심장", "손끝", "발걸음",
     "입술", "얼굴", "턱", "고개", "등", "발", "손목", "가슴",
@@ -37,7 +36,6 @@ SOMATIC_SUBJECT_NOUNS: frozenset[str] = frozenset({
     "머리칼", "머리카락", "숨결", "한숨",
 })
 
-# Sentence-initial adverbs that end in -이/-히 and are not grammatical subjects.
 ADVERB_SURFACES: frozenset[str] = frozenset({
     "같이", "없이", "많이", "높이", "깊이", "멀리", "가까이", "빨리", "천천히",
     "조용히", "가만히", "살며시", "묵묵히", "은근히", "슬며시", "멍하니", "특히",
@@ -46,7 +44,6 @@ ADVERB_SURFACES: frozenset[str] = frozenset({
     "말없이", "소리없이", "변함없이", "다름없이",
 })
 
-# Demonstratives, pronouns, temporal/abstract nouns that do not name a distinct focal entity.
 STOP_SUBJECT_STEMS: frozenset[str] = frozenset({
     "그녀", "그것", "이것", "저것", "여기", "거기", "저기", "어디", "누구", "무엇",
     "아무", "모두", "모든", "오늘", "내일", "어제", "지금", "그때", "이때", "순간",
@@ -265,7 +262,6 @@ def focal_subject_dispersion(
     }
     triggered = [sid for sid, res in per_scene.items() if res["dispersed"]]
     eligible = [res for res in per_scene.values() if res["explicit_subject_count"] >= min_explicit_sentences]
-    # Report the most dispersed eligible scene (or the scene with the most explicit subjects if none qualify).
     if triggered:
         chosen = min((per_scene[sid] for sid in triggered), key=lambda r: (r["max_share"], -r["distinct_subjects"]))
     elif eligible:

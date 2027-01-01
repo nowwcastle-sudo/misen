@@ -11,7 +11,6 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
-# ---------------------------------------------------------------- atomic I/O & hashing
 
 def atomic_write_bytes(path: Path | str, data: bytes) -> Path:
     """Write bytes atomically via a temporary sibling file and ``os.replace``."""
@@ -68,8 +67,6 @@ def canonical_sha256(value: Any) -> str:
     return sha256_bytes(canonical_json(value).encode("utf-8"))
 
 
-# ---------------------------------------------------------------- text normalization & shared prose regexes
-
 QUOTE_RE = re.compile(r'["“‘「『][^"”’」』\n]{1,300}["”’」』]')
 SPEAKER_LINE_RE = re.compile(r"^\*\*([^*\n]{1,20})\*\*\s*\|\s*(.+)$")
 SCRIPT_LINE_RE = re.compile(r"^([가-힣A-Za-z][가-힣A-Za-z0-9_ ]{0,11})\s*[:：]\s*(.+)$")
@@ -83,8 +80,6 @@ def nfc(value: str | None) -> str:
 def squash(value: str | None) -> str:
     return re.sub(r"\s+", "", nfc(value))
 
-
-# ---------------------------------------------------------------- SSOT PII & secret detection
 
 PRIVATE_KEY_RE = re.compile("-----BEGIN " + r"[A-Z ]*" + "PRIVATE KEY" + "-----", re.I)
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![\w-])")
@@ -169,8 +164,6 @@ def has_sensitive_data(
         )
     return False
 
-
-# ---------------------------------------------------------------- path, identifier & URL guards
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 

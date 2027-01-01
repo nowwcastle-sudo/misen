@@ -186,7 +186,6 @@ def build_colab_run_spec(task: str, script: str, *, script_args=(), payload=None
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,62}", name):
         raise ValueError("session name must be [A-Za-z0-9_-]")
     timeout_s = (max_wall_minutes or MAX_WALL_MINUTES) * 60
-    # colab run --timeout is a no-output window (CLI default 30 s); silent TRELLIS/LoRA phases need the whole budget.
     argv = _colab_prefix(auth, config_path) + ["run", "--gpu", gpu, "--timeout", str(float(timeout_s)), "-s", name,
                                                str(script), *[str(a) for a in script_args]]
     spec = {"ok": True, "task": task, "purpose": preset["purpose"], "gpu": gpu, "model": model,

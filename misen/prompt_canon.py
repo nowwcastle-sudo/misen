@@ -91,8 +91,6 @@ EXTERNAL_TRACK = "external_novel_webtoon"
 TRACK_ALLOWED_KEY = {"track_a_public_growth": "track_a_allowed", "track_b_original_unreleased": "track_b_allowed"}
 MODEL_WEIGHT_KINDS = frozenset({"lora", "checkpoint", "template", "adapter", "merge", "unet", "controlnet"})
 MODEL_WEIGHT_SUFFIXES = (".safetensors", ".ckpt", ".pt", ".pth", ".gguf", ".bin")
-# Hunyuan3D-2.1's licence excludes South Korea. Other Hunyuan3D releases are blocked until their licence is
-# checked, so the pattern covers every name variant. No policy key reaches this check.
 KR_EXCLUDED_RE = re.compile(r"hunyuan[\s_\-]*3d", re.I)
 KR_EXCLUSION_MESSAGE = "Hunyuan3D-2.1 excludes South Korea territory; use TRELLIS.2 MIT or CC0 assets"
 _DASHES_RE = re.compile("[‐-―−﹘﹣－]")
@@ -159,7 +157,6 @@ SAFE_STATE_PROMPT_MAP = {
     "사복외출": "casual daywear, walking outdoors",
     "지친휴식": "seated at rest, relaxed shoulders",
 }
-# Defaults shared with the visual matrix policy of the interactive-story target; a plan's policy overrides both.
 BLOCK_TARGETS = {"A": 0.65, "B": 0.20, "C": 0.15}
 BLOCK_TOLERANCE = 0.10
 BLOCK_POLICY_KEYS = {"A_state_change_dense": "A", "B_narrative_turns_2p": "B", "C_stage_prop_inserts": "C"}
@@ -172,8 +169,6 @@ class PromptWeightError(ValueError):
 class ProfileError(ValueError):
     """A template profile is missing, malformed or ambiguous."""
 
-
-# Template profiles ------------------------------------------------------------------------------------------
 
 def load_profiles(rig_obj: rig.Rig | None = None) -> dict[str, dict]:
     """Every template profile from Ring 0 and Ring 1, keyed by profile_id."""
@@ -281,8 +276,6 @@ def profile_summary(template_id: str, registry: rig.TemplateRegistry | None = No
         "redistribution_allowed": rights.get("redistribution_allowed"),
     }
 
-
-# Canonicalizer ----------------------------------------------------------------------------------------------
 
 def _resolve_optional(ref: Any) -> dict | None:
     if ref is None or isinstance(ref, dict):
@@ -635,8 +628,6 @@ def build_family_negatives(template_profile, extra_scene_neg=None, *, template_i
             "combined_negative": ", ".join(_dedupe(scene + quality)), "removed_for_chiaroscuro": removed}
 
 
-# Rights -----------------------------------------------------------------------------------------------------
-
 def _normalize_text(value) -> str:
     import unicodedata
 
@@ -811,8 +802,6 @@ def rights_from_civitai_info(models_root: Path, names: list[str]) -> dict:
         out[name] = record
     return out
 
-
-# Prompt-slot lint -------------------------------------------------------------------------------------------
 
 def _hits(patterns, text: str) -> list[str]:
     return sorted({m.group(0) for p in patterns for m in re.finditer(rf"(?<![\w-]){p}", text, re.I)})
@@ -1227,8 +1216,6 @@ def lint_scene(*, tags: str = "", prose: str = "", canonicalize: bool = False, s
     out["ok"] = not out["errors"]
     return out
 
-
-# Command line -----------------------------------------------------------------------------------------------
 
 def _read_json(path: str | Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))

@@ -184,7 +184,6 @@ class ProjectStateSecurityTests(MisenTestCase):
             with self.assertRaisesRegex(ValueError, "symlink|escapes"):
                 project_state.approve_beat(self.proj, "S01", "prose", "escape_link.md")
 
-        # Always verify intermediate/target symlink escape detection deterministically without skipping.
         orig_is_symlink = Path.is_symlink
         orig_resolve = Path.resolve
 

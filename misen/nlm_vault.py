@@ -31,7 +31,6 @@ BACKENDS = ("local-markdown", "nlm")
 DEFAULT_BACKEND = "local-markdown"
 NLM_MIN_VERSION = (0, 19, 3)
 ALIAS_PREFIX = "misen-"
-# Client pre-checks below the server's ~3,500-character query rejection and the source excerpt cap.
 QUERY_MAX_CHARS = 3000
 VERIFY_SPAN_MAX_CHARS = 1800
 LOCAL_QUERY_LIMIT = 8
@@ -220,7 +219,6 @@ class CanonVault:
         if not self._nlm_checked:
             self.require_nlm()
 
-    # manifest
     def load(self) -> dict:
         if not self.path.is_file():
             raise ValueError(f"vault manifest missing: {self.path} (run canon provision first)")
@@ -236,7 +234,6 @@ class CanonVault:
     def share_public(self, *_args, **_kwargs):
         raise PermissionError("notebook_share_public is blocked in code; publishing a canon notebook is manual only")
 
-    # provision
     def provision(self, slug: str, title: str | None = None, now: datetime | None = None,
                   backend: str = DEFAULT_BACKEND) -> dict:
         if backend not in BACKENDS:
@@ -284,7 +281,6 @@ class CanonVault:
                 created.append(target.relative_to(work_resolved).as_posix())
         return created
 
-    # sync
     def _pack_files(self, manifest: dict, pack: str) -> list[Path]:
         work_resolved = self.work_dir.resolve()
         patterns = (manifest.get("pack_sources") or {}).get(pack) or [f"canon_packs/{pack}.md"]
@@ -407,7 +403,6 @@ class CanonVault:
             entry.setdefault("retired", []).append({**active, "status": "superseded", "retired_at": updated})
         return active["rev"]
 
-    # query
     def resolve_source_ids(self, packs: list[str] | None) -> tuple[list[str], dict]:
         manifest = self._checked_packs(packs)
         ids, missing = [], []
@@ -506,7 +501,6 @@ class CanonVault:
         return {"ok": True, "backend": DEFAULT_BACKEND, "answer": None, "packs": list(packs), "terms": terms,
                 "matches": hits[:max(1, limit)], "total_matches": len(hits)}
 
-    # verify-span
     def verify_span(self, span: str, packs: list[str] | None = None, remote: bool = False) -> dict:
         span = _nfc(span).strip()
         if not span:
@@ -537,7 +531,6 @@ class CanonVault:
         return {"ok": verdict == "exact_match", "span_chars": len(span), "local_matches": local,
                 "remote": remote_result, "verdict": verdict}
 
-    # retire-cleanup
     def retire_cleanup(self, confirm: bool = False) -> dict:
         manifest = self.load()
         plan = [(pack, old) for pack, entry in manifest["packs"].items() for old in entry.get("retired") or []
@@ -555,7 +548,6 @@ class CanonVault:
         self.save(manifest)
         return {"ok": True, "deleted": listing}
 
-    # studio-export
     def studio_export(self, artifact: str, packs: list[str] | None = None, spoiler_safe: bool = False,
                       confirm: bool = False, prompt: str | None = None, title: str | None = None) -> dict:
         if artifact not in STUDIO_ARTIFACTS:

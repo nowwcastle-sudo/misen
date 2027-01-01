@@ -421,7 +421,6 @@ class TypesetPixelTests(MisenTestCase):
         self.assertLess(elapsed, 2.0)
         with Image.open(out) as im:
             arr = np.asarray(im.convert("RGB"))
-        # Top half untouched, bottom edge darkened toward gradient_rgb
         self.assertTrue((arr[100, :, :] == 180).all())
         self.assertLess(int(arr[1495, 10, 0]), 40)
 

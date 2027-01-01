@@ -68,7 +68,6 @@ _as_list, _hard, _warn, _gate = pl._as_list, pl._hard, pl._warn, pl._gate
 utf16_len = pl.utf16_len
 
 
-# ---------------------------------------------------------------- platform profile
 def load_platform_profile(path: str | Path | None = None) -> dict:
     """The packaged Crack platform profile, optionally overlaid by an explicit JSON file; numeric limits are validated."""
     profile = rigmod.read_resource_json(*PLATFORM_RESOURCE)
@@ -111,7 +110,6 @@ def simultaneous_cap(profile: dict) -> int:
                - profile["spec_house_limits"]["keyword_simultaneous_reserved_always_on"])
 
 
-# ---------------------------------------------------------------- field readers
 def text_field(obj: dict, key: str, default: str = "") -> str:
     value = obj.get(key, default)
     if not isinstance(value, str):
@@ -167,7 +165,6 @@ def spec_schema(spec: dict) -> str:
     return declared
 
 
-# ---------------------------------------------------------------- front door
 def _extract_info_blocks(text: str) -> list[list[str]]:
     blocks = re.findall(r"```info\s*\r?\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
     return [[line for line in blk.splitlines() if line.strip()] for blk in blocks]
@@ -277,7 +274,6 @@ def front_door_findings(front: dict, template: str, keywordbook: list, profile: 
     return errors, warnings, metrics
 
 
-# ---------------------------------------------------------------- stats, endings, simulation
 def _by_id(records: list[dict], label: str, errors: list[str]) -> dict:
     result = {}
     for record in records:
@@ -637,7 +633,6 @@ def _ending_simulation(starts: list[dict], stats: dict, endings: dict, target: i
     return results
 
 
-# ---------------------------------------------------------------- media matrix inside a spec
 def _matrix_items(matrix: dict, endings: list[dict]) -> tuple[list[dict], set, set, set]:
     items = [dict(item) for item in rows(matrix, "cuts")]
     characters, locations = rows(matrix, "characters"), rows(matrix, "locations")
@@ -761,7 +756,6 @@ def _check_keywords(spec: dict, terms: set, sources: list[str], errors: list[str
         errors.append(f"키워드 동시 발동 {len(matches)}개: {', '.join(matches)}.")
 
 
-# ---------------------------------------------------------------- spec report
 def spec_report(spec: dict, *, strict_prose: bool = False, profile: dict | None = None) -> tuple[dict, list[dict]]:
     """Validate a resolved ``work_spec/1`` and return (report, planned media assets)."""
     profile = profile or load_platform_profile()
@@ -1000,8 +994,6 @@ def run_preflight(data: dict, base: Path, *, strict: bool = False, strict_prose:
     return result, 0 if passed else 1
 
 
-# ---------------------------------------------------------------- visual matrix: expression clones and three blocks
-# ---------------------------------------------------------------- 2x2 trigger probes
 TRIGGER_PROBE_INPUTS = ("{categories, situations} · [{category, situation, asset_id}] · "
                         "[{trigger: '분류_상황', asset_id}] · crack_package.json(image_triggers) · "
                         "work_spec.json(media_matrix.cuts)")
@@ -1093,7 +1085,6 @@ def trigger_probe_report(data) -> dict:
             "probes": generate_per_trigger_probes(registry)}
 
 
-# ---------------------------------------------------------------- release-track rights
 def _folded(value) -> str:
     return re.sub(r"[\s_.\-]+", "", unicodedata.normalize("NFKC", str(value)).casefold())
 
@@ -1135,7 +1126,6 @@ def audit_release_manifest(manifest: dict, rig: rigmod.Rig | None = None) -> dic
                         "policy_layers": rights.get("policy_layers", [])}}
 
 
-# ---------------------------------------------------------------- compile-check: Decision Fork invariants I1~I8
 RULE_LINE_RE = re.compile(r"마라|말라|말 것|금지|않는다|않음|하지 않|규칙|원칙|대신 쓰지|허용|해야|하지\s*마|[가-힣]면[\s,]|경우|할 때")
 
 
@@ -1342,7 +1332,6 @@ def compile_check(cards: dict, novel_text: str | None, crack: dict, profile: dic
     return pl.finalize(report, strict)
 
 
-# ---------------------------------------------------------------- export-work-spec: crack_package -> work_spec/1
 SLOT_KIND_TO_SPEC = {"stage_banner": "banner", "banner": "banner", "card": "card"}
 SPEC_PASS_THROUGH = ("release_track", "track", "is_original_submission", "narrative_profile")
 SPEC_LIST_PASS_THROUGH = ("example_dialogs", "stats", "endings", "shortcuts")
@@ -1447,7 +1436,6 @@ def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, la
     return pl.finalize(report, strict), spec
 
 
-# ---------------------------------------------------------------- Gate A age review
 def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: list[str] | None = None) -> dict:
     """Mark pending age reviews ``ok`` in a Gate A QA receipt (after the reviewer has looked at the images).
 
@@ -1485,7 +1473,6 @@ def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: 
             "already_approved": already, "skipped": skipped}
 
 
-# ---------------------------------------------------------------- showcase builder
 class ShowcaseRejected(ValueError):
     """The spec is ineligible for public showcase artifacts."""
 
@@ -1571,7 +1558,6 @@ h1 {{font-size:clamp(2rem,5vw,4.5rem); line-height:1.08; margin:0}}
     return {"ok": True, "files": ["index.html", "crack_description_banner.md"]}
 
 
-# ---------------------------------------------------------------- Notion archive plan (fail closed)
 def _page_key(value) -> str:
     return re.sub(r"[^0-9a-f]", "", str(value).casefold())
 
@@ -1607,7 +1593,6 @@ def notion_archive_plan(pages: list[dict], rig: rigmod.Rig | None = None, manife
     return {"ok": True, "archive": archive, "protected": protected, "protection_source": protection["source"]}
 
 
-# ---------------------------------------------------------------- release package from ledger objects
 IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
 
 
@@ -1708,7 +1693,6 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     return result
 
 
-# ---------------------------------------------------------------- multi-turn simulator
 _INLINE_IMAGE_REF_RE = re.compile(
     r"!\[[^\]]*\]\(([^)\s]+)\)|"
     r"\{\{\s*img\s*::\s*([^}\s]+)\s*\}\}|"
@@ -1956,7 +1940,6 @@ def simulate_session(
     report = pl._new_report("simulate", str(resolved.get("front_door", {}).get("title") or start.get("id") or "simulate"))
     gates = report["gates"]
 
-    # 1. Ghostwriting (HARD)
     slot_tokens = _extract_slot_tokens(resolved)
     ghost_dialogue, ghost_inner, ghost_action = ghost_patterns(slot_tokens)
     ghost_hits: list[str] = []
@@ -1972,7 +1955,6 @@ def simulate_session(
                     ghost_hits.append(f"{where} 이용자 {kind}: '{found.group(0)[:30]}'")
     _hard(gates, "ghostwriting", not ghost_hits, len(ghost_hits), 0, "; ".join(ghost_hits[:4]))
 
-    # 2. Turn loops (HARD)
     loop_hits: list[str] = []
     norm_turns: list[str] = []
     gram_turns: list[set[str]] = []
@@ -2005,7 +1987,6 @@ def simulate_session(
         block_turns.append(blocks)
     _hard(gates, "turn_loops", not loop_hits, len(loop_hits), 0, "; ".join(loop_hits[:4]))
 
-    # 3. Image triggers & keywordbook active cap
     ghost_triggers: list[str] = []
     seen_assets: set[str] = set()
     known_assets: set[str] = set()
@@ -2033,7 +2014,6 @@ def simulate_session(
     kw_overflows: list[str] = []
     fired_cuts_all: list[str] = []
 
-    # 4. Stat & ending simulation setup
     stat_vals: dict[str, float] = {}
     if not stat_ref_errors:
         stat_vals = {sid: float(stat_index[sid].get("default", stat_index[sid]["min"])) for sid in active_stat_ids}
@@ -2185,7 +2165,6 @@ def simulate_session(
     return report
 
 
-# ---------------------------------------------------------------- CLI
 def _emit(report: dict, out: str | None, code: int) -> int:
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:

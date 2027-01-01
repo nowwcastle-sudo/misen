@@ -27,7 +27,6 @@ def find_root():
     return next((folder for folder in HERE.parents if is_plugin_root(folder)), None)
 
 
-# This file is named misen.py; keep its folder off the path so it cannot shadow the package.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != HERE]
 root = find_root()
 if root is not None:

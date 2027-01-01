@@ -35,7 +35,7 @@ SAFETY_LABELS = {
 MAX_WEBP_BYTES = 4_850_000
 WEBP_FALLBACK_QUALITIES = (95, 92, 90, 88)
 PRODUCTION_DECODE = "vae_lanczos_2k"
-BAND_FEATHER_PX, BAND_INSET_PX, BAND_EDGE_PX = 32, 12, 8  # two-shot region masks: blur radius, inner and top/bottom inset
+BAND_FEATHER_PX, BAND_INSET_PX, BAND_EDGE_PX = 32, 12, 8
 REGISTRY_RELATIVE = ("custom_nodes", "ComfyUI-CrackStudio", "templates_registry.json")
 _windows_reserved = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -264,7 +264,6 @@ def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
         stage1, stage2 = recipe["modes"][mode]["stage1"], recipe["modes"][mode]["stage2"]
         (w1, h1), (wm, hm), (w2, h2) = _pipeline_sizes(recipe, asset)
         safety = asset.get("safety", "safe_clothed")
-        # A CFG 1.0 pass ignores the negative prompt.
         if safety == "adult_private" and (stage1["cfg"] <= 1.0 or stage2["cfg"] <= 1.0):
             raise ValueError(f"{aid}: adult_private 프리셋은 CFG 1.0 패스가 있는 pipeline으로 그릴 수 없습니다.")
         if safety == "safe_alluring" and not (
@@ -334,7 +333,6 @@ def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
                     for idx, (lora_name, lora_weight) in enumerate(_lora_entries()):
                         chain_base = _add(graph, f"{which}_lora{idx}", "LoraLoaderModelOnly",
                                           model=chain_base, lora_name=lora_name, strength_model=lora_weight)
-            # Find the tail of the unet (+ optional unmerged lora stack) chain for this slot.
             base_link = [which + "_unet", 0]
             if merged_key not in style:
                 count = len(_lora_entries())
@@ -573,8 +571,6 @@ CLASS_COMPONENT = {
 }
 CHAIN_RANK = {"model": 0, "template_lora": 1, "ref_adapter": 2, "snap_ref": 2, "anima_lllite": 3,
               "pixel_head_tap": 4, "spectrum": 5, "pixel_decode": 6}
-# Output 0 of these nodes is a patched copy of their MODEL input, so bypassing them by relinking is safe.
-# AnimaRefGuider (GUIDER) and LoraLoader (MODEL + CLIP) are never auto-removed.
 MODEL_PASSTHROUGH = {"LoraLoaderModelOnly", "AnimaRefAdapter", "SnapRef", "SnapRefMixSockets", "SnapRefSimple",
                      "AnimaNormalizedAttentionGuidance", "AnimaModGuidance", "AnimaLLLiteApply", "AnimaPixelHeadTap",
                      "DiTSpectrumPatch", "EasyCache"}
@@ -584,8 +580,6 @@ CAPABILITY_FOR = {
     "spectrum": ("spectrum_ksampler",),
 }
 PIXEL_DECODER_CAPABILITIES = ("pixel_decoder_x2", "pixel_decoder_x2_candidate")
-# ComfyUI /object_info: the SMC-CFG gain that profiles call spectrum_smc_cfg_scale is the
-# adaptive_smc_alpha input on every Spectrum sampler; DiTSpectrumPatch exposes the forced-actual tail.
 SPECTRUM_SMC_INPUTS = ("adaptive_smc_alpha", "smc_cfg_scale")
 LLLITE_3DPOSE = "anima_3dpose_outline_7000.safetensors"
 LLLITE_SUBFOLDERS = ("controlnet/crack_allow", "model_patches", "controlnet")
@@ -631,8 +625,6 @@ def cfg_from_graph(graph: dict, *, shot_kind: str = "1p", steps: int | None = No
                     for n in comps.get(comp, []) if "mod_w_profile" in graph[n]["inputs"]]
     mod_profile = next((p for p in mod_profiles if p != "off"), "off")
 
-    # Core AnimaLLLiteApply takes its weight through model_patch -> ModelPatchLoader.name and has no
-    # preserve_wrapper input; the custom-node variant names the weight in lllite_name.
     def lllite_weight(inputs: dict) -> str:
         link = inputs.get("model_patch")
         if not inputs.get("lllite_name") and isinstance(link, list) and len(link) == 2 and link[0] in graph:
@@ -862,7 +854,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
         cfg["chain"] = [c for c in cfg["chain"] if c not in {"pixel_head_tap", "pixel_decode"}]
         return _graph_vae_lanczos(graph) if graph_mode else True
 
-    # Guard 7: only verified capabilities attach; the decoder is production-locked.
     for component in ("ref_adapter", "snap_ref", "nag", "mod_guidance", "anima_lllite", "spectrum"):
         if cfg[component].get("enabled") and not caps & set(CAPABILITY_FOR[component]):
             ok = disable(component)
@@ -877,11 +868,9 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     ref_active = cfg["ref_adapter"].get("enabled") or cfg["snap_ref"].get("enabled")
     pd_active = cfg["pixel_decoder"].get("enabled")
 
-    # Guard 1: Anima-NAG cannot share a graph with RefAdapter v2 / SnapRef.
     if cfg["nag"].get("enabled") and ref_active:
         violate(1, "Anima-NAG cannot share a graph with RefAdapter v2/SnapRef; NAG stripped", fixed=disable("nag"))
 
-    # Guard 2: ref_guidance > 1 needs ref_end <= limit and an unforecast PixelDecoder tail.
     ref = cfg["ref_adapter"]
     if ref.get("enabled"):
         if "ref_guidance" not in ref and cfg["shot_kind"] == "1p":
@@ -903,7 +892,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
                 cfg["pixel_decoder"]["unskipped_final_steps"] = tail_needed
                 violate(2, f"PixelDecoder tail guard: unskipped_final_steps raised to {tail_needed}", fixed=True)
 
-    # Guard 3: AnimaModGuidance off under RefAdapter or when the profile disables it; step_i14 -> step_i8_skip27.
     mod = cfg["mod_guidance"]
     profile_name = (mod.get("profile") or guards_cfg["mod_w_profile"]) if mod.get("enabled") else "off"
     if profile_name == "off":
@@ -922,7 +910,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
                 graph[nid]["inputs"]["mod_w_profile"] = target
         violate(3, f"mod_w_profile {profile_name} -> {target} ({reason})", fixed=True)
 
-    # Guard 4: PixelDecoder x2 forbids multi-region ConditioningSetArea/Mask.
     if pd_active and cfg.get("conditioning_areas", 0) > 1:
         ok = lock_vae_lanczos()
         pd_active = False
@@ -931,7 +918,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     if pd_active and "shift_x" not in cfg.get("camera", {"shift_x": None}):
         warnings.append("PixelDecoder x2 layout should come from the 3D camera shift_x, not conditioning areas")
 
-    # Guard 5: wrapper chain order, LLLite wrapper and end, Spectrum without EasyCache at the profile SMC gain.
     ranks = [rank[c] for c in cfg["chain"] if c in rank]
     if ranks != sorted(ranks):
         if graph_mode:
@@ -981,7 +967,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
             warnings.append(f"no Spectrum node in this graph carries adaptive_smc_alpha (the live input behind "
                             f"spectrum_smc_cfg_scale={want}); the sampler default applies")
 
-    # Guard 6: the 3D-pose LLLite weight must resolve, and nothing else may hold the GPU.
     if lllite.get("enabled"):
         name = lllite.get("model") or ""
         if LLLITE_3DPOSE in name or "3dpose" in name.lower():
@@ -1008,7 +993,7 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     return result
 
 
-LLLITE_ALIGN_PX = 16  # Anima DiT patch 2 x LLLite conditioning stride: other crop sizes silently bypass LLLite
+LLLITE_ALIGN_PX = 16
 
 
 def verify_inpaint_stitch(original_path, result_path, mask_path, *, crop_box=None, passes_used: int = 1) -> dict:
@@ -1108,7 +1093,6 @@ def composite_character_onto_signed_plate(pass1_color_path, character_rgba_or_rg
         for color in foreground_object_colors:
             occluder |= np.all(ids == np.asarray(color, dtype=np.uint8), axis=-1)
     binary = mask > 0.5
-    # Feather inward only, so the character render's own background never bleeds onto the plate.
     soft = visual_qa.box_mean(binary.astype(np.float64), int(seam_feather_px)) if seam_feather_px > 0 else 1.0
     alpha = np.where(binary, np.clip(mask * soft, 0.0, 1.0), 0.0)
     alpha = np.where(occluder, 0.0, alpha)

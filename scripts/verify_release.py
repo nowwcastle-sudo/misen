@@ -48,7 +48,6 @@ def _words(*parts: str) -> str:
     return "".join(parts)
 
 
-# The patterns are assembled from fragments so this file does not contain the words it forbids.
 HISTORY_PATTERNS = (
     ("history word", re.compile(r"(?i)\b(?:" + "|".join([
         _words("leg", "acy"), _words("depre", "cated?"), _words("wa", "ves?"),
@@ -639,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     for step in steps:
         try:
             step(report)
-        except Exception as exc:  # a crashing check is a failed check, not a crashed verifier
+        except Exception as exc:
             report.errors.append({"check": step.__name__, "message": f"{type(exc).__name__}: {exc}", "path": None,
                                   "line": None})
     result = report.as_json()

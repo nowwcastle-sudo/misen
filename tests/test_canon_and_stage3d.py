@@ -273,7 +273,6 @@ class EngineDiscoveryTests(MisenTestCase):
         rig_home = self.use_rig_fixture()
         set_rig_keys(rig_home, angelo={"exe": "tools/Angelo.exe", "user_resources": win_path("C", "res")})
         spec_path, _ = StageSpecFixture().stage_spec(self.tmp)
-        # Only stage_3d sees Windows; the real sys stays intact so shutil.which keeps its host behaviour.
         with mock.patch.object(stage, "sys", SimpleNamespace(platform="win32")):
             code, res = self.run_cli_json("scene", "stage", "--stage-spec", str(spec_path), "--out",
                                           str(self.tmp / "out"), "--dry-run")

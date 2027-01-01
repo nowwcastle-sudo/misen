@@ -325,8 +325,6 @@ def _unmanaged_message(target: Path) -> str:
     return f"{target} exists and was not installed by misen (no {MARKER_FILE}); refusing to change it"
 
 
-# ---------------------------------------------------------------- Claude Code and Codex (official CLIs)
-
 def _manual_hint(harness: str, source: Path) -> str:
     cli = "claude" if harness == "claude" else "codex"
     return (f"{cli} CLI not found. Run manually: {cli} plugin marketplace add \"{source}\" && "
@@ -405,7 +403,6 @@ def plan_cli_install(ctx: Context, harness: str, source: Path) -> Plan:
                         f"{state['marketplace_path'] or state['marketplace_kind']}, not from {source}; remove it first")
         return plan
     installed = _cli_installed(state, harness)
-    # Claude loads a directory marketplace in place; Codex runs from its cache, which a same-version edit leaves stale.
     current = harness == "claude" or _cache_matches(source, state["cache"])
     if installed and _cli_version(state, harness) == __version__ and state["marketplace"] is not None and current:
         plan.unchanged = f"{PLUGIN_ID} {__version__} already installed"
@@ -472,8 +469,6 @@ def plan_cli_uninstall(ctx: Context, harness: str) -> Plan:
                                     f"remove marketplace '{MARKETPLACE_NAME}'", market_gone))
     return plan
 
-
-# ---------------------------------------------------------------- Antigravity and Hermes (managed copy)
 
 def _copy_target(ctx: Context, harness: str) -> Path:
     base = ctx.roots.antigravity_plugins if harness == "antigravity" else ctx.roots.hermes / "plugins"
@@ -552,8 +547,6 @@ def plan_copy_uninstall(ctx: Context, harness: str) -> Plan:
     return plan
 
 
-# ---------------------------------------------------------------- orchestration
-
 def _plan(ctx: Context, action: str, harness: str, source: Path | None) -> Plan:
     if action == "install":
         assert source is not None
@@ -614,8 +607,6 @@ def run_action(ctx: Context, action: str, agents: list[str], *, source: Path | N
     return payload, code
 
 
-# ---------------------------------------------------------------- doctor
-
 def _doctor_cli(ctx: Context, harness: str) -> dict[str, Any]:
     state = _cli_state(ctx, harness)
     installed = _cli_installed(state, harness)
@@ -675,8 +666,6 @@ def run_doctor(ctx: Context, agents: list[str]) -> tuple[dict[str, Any], int]:
     return {"ok": healthy, "command": "doctor", "version": __version__, "harnesses": result}, \
         EXIT_OK if healthy else EXIT_FAIL
 
-
-# ---------------------------------------------------------------- CLI
 
 def parse_agents(value: str | None) -> tuple[list[str], bool]:
     """Selected harnesses and whether the operator named them explicitly."""

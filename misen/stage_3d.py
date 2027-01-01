@@ -30,8 +30,6 @@ STANDARD_RESOLUTIONS = {(1440, 2160), (1536, 1024), (2304, 1536)}
 PASS_FILES = ("pass1_color_plate.png", "pass2_zdepth.png", "pass3_lineart.png", "pass4_object_id.png",
               "pass5_contact_ao.png")
 PASS_KEYS = ("pass1_sha256", "pass2_sha256", "pass3_sha256", "pass4_sha256", "pass5_sha256")
-# A positive shift_x moves scene content left in frame (measured centroid 47.5 -> 39.5 px of 96 at +0.085),
-# which keeps the right 17% UI overlay zone of a 3:2 plate clear; a negative shift pushes content into it.
 SAFE_RIGHT_17_SHIFT_X = 0.085
 ASSET_SUFFIXES = {".glb", ".gltf", ".fbx", ".obj"}
 TEXTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".exr", ".tif", ".tiff", ".webp"}

@@ -39,7 +39,6 @@ from misen.prose_discourse import (
 from misen.rig import read_resource_json
 
 DEFAULT_THRESHOLDS: dict = {
-    # prose (M5)
     "filter_verbs_per_1k_max": 2.0,
     "unanchored_emotion_max": 0,
     "emotion_anchor_window_sentences": 1,
@@ -56,25 +55,21 @@ DEFAULT_THRESHOLDS: dict = {
     "false_parataxis_max_sentence_chars": 25,
     "false_parataxis_pairs_max": 0,
     "craft_allow_per_10k_max": 3,
-    # humanize-korean fiction overlay density WARN (golden-calibrated, per 1,000 narration chars)
     "humanize_f1_degree_adverbs_per_1k_max": 6.0,
     "humanize_f4_nominalization_per_1k_max": 4.0,
     "humanize_j3_dash_per_1k_max": 3.0,
     "humanize_c12_comma_per_1k_max": 25.0,
     "humanize_e4_short_sentence_ratio_max": 0.8,
     "humanize_translationese_per_2k_max": 1.0,
-    # discourse diagnostics (prose_discourse)
     "focal_subject_min_distinct": 4,
     "focal_subject_max_share_min": 0.34,
     "focal_subject_min_sentences": 6,
     "paragraph_cadence_min_run": 5,
     "paragraph_cadence_cv_min": 0.14,
-    # dialogue (M4)
     "voice_attribution_min": 0.80,
     "voice_min_lines_per_speaker": 4,
     "ending_js_distance_min": 0.25,
     "costless_qa_run_max": 2,
-    # cards (M1~M4). The genre keys below are the thriller values; genre_profiles.json overlays them.
     "submerged_facts_min": 2,
     "conflicts_min": 3,
     "conflicts_warn_min": 3,
@@ -86,22 +81,16 @@ DEFAULT_THRESHOLDS: dict = {
     "corner_pressure_scenes_min": 2,
     "therefore_streak_max": 2,
     "reach_max_m": 1.2,
-    # revise-gate (M6)
     "revise_pass1_min_cut_ratio": 0.10,
     "revise_pass3_cv_max_drop": 0.05,
     "revise_pass4_cv_min": 0.35,
     "revise_pass4_cv_max_drop": 0.08,
     "ledger_survival_min": 1.0,
-    # compile-check (M7)
     "novel_leak_min_chars": 12,
     "fork_options_min": 3,
-    # calibrate (Tier-1 gates only: Tier-3 style signals never count as a golden false positive)
     "golden_max_false_positive": 0,
 }
 
-# Gate type per threshold. HARD = Tier 1 (always fails). GENRE = Tier 2 (genre_profiles.json sets the floor; *_min
-# fails, *_warn_min warns). STYLE = Tier 3 (WARN with spans; --strict-style fails). CAL = Tier 3 diagnostic that
-# stays WARN until a work's craft_thresholds.json records golden values. 심사 = human/fresh-context review aid.
 THRESHOLD_TAGS: dict[str, str] = {
     "filter_verbs_per_1k_max": "STYLE", "unanchored_emotion_max": "STYLE", "emotion_anchor_window_sentences": "STYLE",
     "cliche_per_3k_max": "STYLE", "ending_3streak_max": "STYLE", "sentence_char_cv_min": "ADVISOR",
@@ -128,7 +117,6 @@ TAG_TIER: dict[str, str] = {"HARD": "1 절대 잠금", "GENRE": "2 장르 선택
                             "ADVISOR": "3 문체 WARN", "심사": "심사"}
 GENRE_RESOURCE = ("profiles", "genres.json")
 
-# humanize-korean A~J taxonomy IDs applied to fiction narration. explain-thresholds prints this mapping with the notes.
 FICTION_EXEMPTION_LIST: dict[str, str] = {
     "E-1": "exempt",
     "E-2": "density_warn", "E-3": "density_warn", "E-4": "density_warn", "E-5": "density_warn", "E-6": "density_warn",
@@ -162,11 +150,9 @@ CAUSAL_LINKS = {"therefore", "but"}
 TURNING_POINTS = {"revelation", "action_twist"}
 EXIT_CLASSES = {"door", "window", "gate", "stairs", "exit", "hatch", "corridor", "elevator", "curtain_door"}
 GOAL_BLACKLIST_RE = re.compile(r"대화하|친해지|알아가|분위기|일상|휴식|수다|담소|쉬어")
-# Optional scenes[].beat_kind values. quiet_transition is the author-declared calm scene valve (M3).
 BEAT_KINDS = ("quiet_transition",)
 USER_TOKENS = ("{{user}}", "{user}", "당신", "유저", "플레이어")
 
-# ---------------------------------------------------------------- lexicons & regexes (single owner)
 FILTER_VERB_PATTERNS: tuple[tuple[str, str], ...] = (
     ("느꼈다", r"느[꼈껴]|느낀다|느낄\s*수\s*있"),
     ("것 같았다", r"것\s*같(?:았|다|은\s*(?:느낌|기분))"),
@@ -176,7 +162,7 @@ FILTER_VERB_PATTERNS: tuple[tuple[str, str], ...] = (
 SEE_FILTER_RE = re.compile(r"(\S+)\s+보(?:였|인다|이더)")
 SEE_PARTICLE_END = set("이가은는도만을를서로와과에의께랑")
 SEE_SIMILE_TOKENS = ("듯", "듯이", "처럼", "같이", "것처럼")
-_CONNECTIVE_VOWELS = {0, 1, 4, 6, 9, 10, 14}  # ㅏ ㅐ ㅓ ㅕ ㅘ ㅙ ㅝ (아/어 연결형)
+_CONNECTIVE_VOWELS = {0, 1, 4, 6, 9, 10, 14}
 
 EMOTION_NOUN_RE = re.compile(
     r"(?<![가-힣])(슬픔|분노|불안|절망|공포|기쁨|당혹|초조|두려움|외로움|긴장|혼란|죄책|안도|허탈|서러움|막막함|"
@@ -212,7 +198,7 @@ DEGREE_ADVERB_RE = re.compile(
     r"(?<![가-힣])(?:매우|아주|너무|정말|굉장히|몹시|상당히|꽤|무척|엄청|완전히|살짝|약간|문득|갑자기|어느새|서서히|천천히|조용히|"
     r"가만히|살며시|묵묵히|은근히|슬며시|멍하니|우두커니)(?![가-힣])"
 )
-NOMINALIZATION_RE = re.compile(  # -적 관형/부사형, -성 추상명사, -화 동사형만 (운동화·찻잔 같은 사물 명사 제외)
+NOMINALIZATION_RE = re.compile(
     r"[가-힣]{2,}(?:적(?:인|으로|이다|이었)|성(?:이|을|은|과|의|에|도)(?=\s|$|[.,!?])|화(?:되|하|시키|된|한))"
 )
 TRANSLATIONESE_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -247,7 +233,6 @@ EXPLICIT_SUBJECT_RE = re.compile(r"^\S*?[가-힣]+(?:은|는|이|가)\s")
 STOP_TOKENS = {"그", "그녀", "그는", "그녀는", "그가", "이", "저", "것", "수", "때", "더", "다시", "또", "아직", "이미", "한", "두", "그리고", "하지만"}
 
 
-# ---------------------------------------------------------------- short-prose humanize lint
 FICTION_SLOP_PATTERNS: tuple[tuple[str, str], ...] = (
     ("감정이 스쳤/밀려왔 (감정 직접 서술)", r"(?:복잡한|알\s*수\s*없는|묘한|설명할\s*수\s*없는)\s*감정이\s*(?:스쳤|밀려왔|차올랐)"),
     ("긴장감/기류가 감돌·흘렀 (추상 분위기)", r"(?:미묘한|팽팽한|서늘한|차가운)\s*(?:긴장감이\s*감돌|기류가\s*흘렀)"),
@@ -273,7 +258,6 @@ ANTITHESIS_RE = re.compile(
 def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
     """Audit Korean narrative prose for humanize-korean S1/S2 & fiction AI-slop tells (narration only)."""
     cleaned = HTML_COMMENT_RE.sub("", CODE_FENCE_RE.sub("\n", text or ""))
-    # Remove speaker-line dialogue, script lines (이름: 대사), and header/tag metadata lines so speech is preserved.
     narr_lines = []
     for raw in cleaned.splitlines():
         ln = raw.strip()
@@ -294,7 +278,6 @@ def lint_korean_fiction_prose(text: str, label: str = "prose") -> dict:
     pronouns = PRONOUN_OVERUSE_RE.findall(narration)
     antithesis = ANTITHESIS_RE.findall(narration)
 
-    # Check 4+ consecutive identical endings like '했다.' / '이었다.'
     max_run, cur_run, prev_end = 0, 0, ""
     for s in sentences:
         m = re.search(r"([가-힣]{1,3}[.!?])$", s)
@@ -352,7 +335,6 @@ SENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 QUOTE_CHARS = "\"'“”‘’「」『』"
 
 
-# ---------------------------------------------------------------- generic helpers
 def shingle_norm(value: str) -> str:
     return re.sub(r"[\s\"'“”‘’「」『』.,!?…·\-—~()\[\]*_|:;]", "", nfc(value))
 
@@ -456,13 +438,12 @@ def _new_report(subcommand: str, label: str) -> dict:
             "s1_issues": [], "warnings": [], "errors": []}
 
 
-# ---------------------------------------------------------------- text preparation
 def prepare_text(text: str) -> dict:
     """Split Korean prose into narration sentences and dialogue utterances, keeping scene ids."""
     raw = nfc(text or "")
     allows = [(m.group(1), m.group(2)) for m in ALLOW_RE.finditer(raw)]
     mode_match = MODE_RE.search(raw)
-    body = CODE_FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), raw)  # keep file line numbers for spans
+    body = CODE_FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), raw)
     narration_lines: list[tuple[str | None, str]] = []
     narration_file_lines: list[int] = []
     dialogue: list[dict] = []
@@ -609,7 +590,6 @@ def content_tokens(sentence: str, drop_predicate: bool = True) -> set[str]:
     return stems
 
 
-# ---------------------------------------------------------------- cards helpers
 def _as_list(value) -> list:
     if value is None:
         return []
@@ -669,7 +649,6 @@ def cards_speakers(cards: dict | None) -> dict[str, list[str]]:
     return speakers
 
 
-# ---------------------------------------------------------------- prose (M5 + M6 overlay)
 def _span(sentence: dict, match: str | None = None) -> dict:
     span = {"line": sentence.get("file_line"), "excerpt": sentence["text"][:80]}
     if match:
@@ -719,7 +698,6 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
     unanchored, labels = [], []
 
     def can_anchor(sentence: str, own: bool) -> bool:
-        # A neighbour that is itself a label, a cliché or a narrator filter cannot carry the emotion.
         if not own and (EMOTION_NOUN_RE.search(sentence) or find_filter_verbs(sentence)):
             return False
         if any(re.search(pat, sentence) for _, pat in CLICHE_PATTERNS):
@@ -754,8 +732,6 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
           "동일 종결 3연속: " + "; ".join(f"{r['ending']}×{r['length']} '{r['start']}…'" for r in streaks[:3]),
           streak_spans)
 
-    # Narration-led text: narration rhythm. Dialogue-led text: narration is beat scaffolding, so the
-    # read-aloud sequence (narration + utterance sentences) carries the rhythm.
     utterance_units = [p.strip() for d in doc["dialogue"] for p in SENT_SPLIT_RE.split(d["text"])
                        if re.search(r"[가-힣A-Za-z0-9]", p)]
     dialogue_chars = sum(len(re.sub(r"\s", "", d["text"])) for d in doc["dialogue"])
@@ -911,13 +887,13 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
         for i in range(1, len(sentences)):
             left, right = sentences[i - 1], sentences[i]
             if lines_of[i] != lines_of[i - 1]:
-                continue  # 문단 경계나 대사 줄을 사이에 둔 문장은 인접 병렬로 보지 않는다
+                continue
             if len(squash(left)) > limit or len(squash(right)) > limit:
                 continue
             if not (re.search(r"다[.!…]?$", left.strip()) and re.search(r"다[.!…]?$", right.strip())):
                 continue
             if PARATAXIS_LINK_RE.search(left + " " + right) or not EXPLICIT_SUBJECT_RE.search(right):
-                continue  # 접속·시간 부사가 있거나 무주어 이어쓰기면 연결이 이미 드러난 것으로 본다
+                continue
             context = content_tokens(left) | (content_tokens(sentences[i - 2]) if i >= 2 else set())
             b = content_tokens(right)
             shared = any(x.startswith(y) or y.startswith(x) for x in context for y in b)
@@ -983,8 +959,7 @@ def humanize_fiction_overlay(narration: str, sentences: list[str], chars: int) -
     }
 
 
-# ---------------------------------------------------------------- dialogue (M4 voice)
-OTHER_SPEAKER = "_unlisted"  # speech-tagged speaker outside the cast list (e.g. "누군가 외쳤다"); excluded from voice metrics
+OTHER_SPEAKER = "_unlisted"
 POLITE_END_RE = re.compile(r"(?:요|니다|니까|세요|십시오|죠|지요|습니까)$")
 PLAIN_END_RE = re.compile(r"(?:다|어|아|야|지|냐|니|라|자|네|군|걸|게|래|거든|잖아|마|해|봐|줘|나|고)$")
 IMPERATIVE_END_RE = re.compile(r"(?:라|해라|거라|줘|세요|십시오|하게|마|자|가|와|둬)$")
@@ -1016,7 +991,7 @@ def _bigrams(text: str) -> Counter:
     return Counter(core[i:i + 2] for i in range(len(core) - 1))
 
 
-VOICE_WEIGHTS = {"ending": 0.5, "style": 0.3, "lexical": 0.2}  # 종결어미 > 5축 문체 벡터 > 어휘
+VOICE_WEIGHTS = {"ending": 0.5, "style": 0.3, "lexical": 0.2}
 
 
 def _endings(text: str) -> Counter:
@@ -1238,7 +1213,6 @@ def analyze_dialogue(text: str, speakers: dict[str, list[str]] | None = None, th
     return finalize(report, strict)
 
 
-# ---------------------------------------------------------------- stage layout (M3 3D continuity)
 def _center(obj: dict) -> list[float]:
     lo, hi = obj["bbox_world_min"], obj["bbox_world_max"]
     return [(a + b) / 2 for a, b in zip(lo, hi)]
@@ -1320,7 +1294,6 @@ def check_stage(scene: dict, layout: dict | None, th: dict) -> list[str]:
     return problems
 
 
-# ---------------------------------------------------------------- cards (M1~M4)
 def _beats(scene: dict) -> dict:
     beats = scene.get("beats") if isinstance(scene.get("beats"), dict) else {}
     return {BEAT_ALIASES[k]: v for k, v in beats.items() if k in BEAT_ALIASES and str(v).strip()}
@@ -1664,7 +1637,6 @@ def lint_cards(cards: dict, layouts: dict[str, dict] | None = None, thresholds: 
     return finalize(report, strict)
 
 
-# ---------------------------------------------------------------- revise-gate (M6)
 def ledger_survival(tokens: list[str], before: str, after: str) -> dict:
     b, a = squash(before), squash(after)
     present = [t for t in tokens if squash(t) and squash(t) in b]
@@ -1733,7 +1705,6 @@ def revise_gate(before: str, after: str, pass_no: int, cards: dict | None = None
     return finalize(report, strict)
 
 
-# ---------------------------------------------------------------- calibrate
 def _quantile(values: list[float], q: float) -> float | None:
     if not values:
         return None
@@ -1802,7 +1773,6 @@ def calibrate(golden_dir: str | Path, mode: str = "default", thresholds: dict | 
                               "고정하려면 craft_thresholds_suggested를 craft_thresholds.json에 적는다."}
 
 
-# ---------------------------------------------------------------- explain-thresholds
 def explain_thresholds(thresholds: dict | None = None, genre_profile: str | None = None,
                        platform: dict | None = None) -> dict:
     """Active thresholds, tiers, genre profiles and the fiction exemption map.
@@ -1868,7 +1838,6 @@ def render_explain_text(data: dict) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- gate Plane 1
 def plane1(path: Path, contract: dict) -> dict:
     """Deterministic prose sieve the gate runs on a frozen submission.
 
@@ -1892,7 +1861,6 @@ def plane1(path: Path, contract: dict) -> dict:
     return {"ok": report["ok"], "kind": "prose", "report": report, "inline_allow_tags": inline}
 
 
-# ---------------------------------------------------------------- CLI
 INPUT_ERRORS = (ValueError, OSError, KeyError, json.JSONDecodeError)
 
 
