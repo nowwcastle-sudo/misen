@@ -1486,13 +1486,57 @@ def load_plan(path: Path) -> tuple[dict, Path]:
 
 
 def dry_run_graphs(plan: dict, base: Path, phase: str, registry: dict) -> dict:
-    graphs = {}
+    from misen import visual_qa
+    graphs, warnings = {}, []
     for asset in sort_batch_queue(plan["assets"], phase):
         refs, _ = _asset_context(asset, base, plan["spec_hash"], registry)
         names = _hashed_names(path.read_bytes() for path in refs[:len(asset.get("anchors", []))])
         graphs[asset["asset_id"]] = build_comfy_graph(asset, registry=registry, uploaded_anchors=names,
                                                       band_masks=_hashed_names(pipeline_band_masks(asset)))
-    return {"ok": True, "phase": phase, "graphs": graphs}
+        warnings.extend(f"{asset['asset_id']}: {m}" for m in visual_qa.pose_failure_warnings(
+            base, asset.get("template"), asset.get("pose_tag") or asset.get("pose")))
+    return {"ok": True, "phase": phase, "graphs": graphs, "warnings": warnings}
+
+def probe_comfy_server_schema(url: str, *, graphs: dict | None = None, registry: dict | None = None,
+                              fetch=None, timeout: float = 2.0) -> dict:
+    import urllib.error
+    from misen import scene_env
+    clean_url, getter, fb = check_url(url), (fetch or scene_env._get_json), ("templates_registry" if registry is not None else "offline_profile")
+    try:
+        stats = getter(clean_url.rstrip("/") + "/system_stats", timeout)
+        info = getter(clean_url.rstrip("/") + "/object_info", timeout)
+        if not isinstance(info, dict):
+            raise ValueError("invalid /object_info payload")
+    except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+        return {"online": False, "schema_ok": True, "fallback": fb, "url": clean_url, "comfyui_version": None,
+                "checked_classes": [], "errors": [], "warnings": [f"ComfyUI offline ({type(exc).__name__}); fell back to {fb}."]}
+    system = stats.get("system") if isinstance(stats, dict) and isinstance(stats.get("system"), dict) else {}
+    safe = scene_env._check_safe_flags(system.get("argv"))
+    errors: list[str] = [] if safe["ok"] else [f"forbidden ComfyUI flags: {', '.join(safe['forbidden_found'])}"]
+    checked: set[str] = set()
+    for aid, graph in (graphs or {}).items():
+        if not isinstance(graph, dict):
+            continue
+        if "style" in graph:
+            checked.add("CrackStyleEngine")
+            try:
+                engine_contract(info, graph)
+            except ComfyUnavailable as exc:
+                errors.append(f"{aid}: {exc}")
+            continue
+        for nid, node in graph.items():
+            if not isinstance(node, dict) or "class_type" not in node:
+                continue
+            checked.add(cls_name := str(node["class_type"]))
+            if not isinstance(spec := info.get(cls_name), dict):
+                errors.append(f"{aid}.{nid}: ComfyUI missing node class {cls_name}")
+            elif isinstance(req := ((spec.get("input") or {}).get("required") or {}), dict) and (
+                missing := sorted(set(req) - set((node.get("inputs") or {}).keys()))
+            ):
+                errors.append(f"{aid}.{nid} ({cls_name}): missing required inputs {missing}")
+    return {"online": True, "schema_ok": not errors, "fallback": None, "url": clean_url,
+            "comfyui_version": system.get("comfyui_version"), "safe_flags": safe,
+            "checked_classes": sorted(checked), "errors": errors, "warnings": []}
 
 
 def _emit(result: dict, out: Path | None = None) -> None:
@@ -1590,13 +1634,26 @@ def _plan(a):
         registry = load_engine_registry(registry_path(registry=a.registry, comfy_root=a.comfy_root))
     else:
         registry, plan = _ring0_fallback_registry(plan)
-    return dry_run_graphs(plan, base, a.phase, registry), 0
+    result = dry_run_graphs(plan, base, a.phase, registry)
+    if getattr(a, "probe_server", False):
+        probe = probe_comfy_server_schema(comfy_api_url(getattr(a, "url", None)), graphs=result["graphs"], registry=registry)
+        result["server_probe"] = probe
+        result["warnings"] = list(result.get("warnings", [])) + list(probe.get("warnings", []))
+        if probe["online"] and not probe["schema_ok"]:
+            result["ok"] = False
+            result["errors"] = probe["errors"]
+            return result, 1
+    return result, 0
 
 
 def _studio(a):
     plan, base = load_plan(a.plan)
     url = check_url(comfy_api_url(a.url))
     registry = load_engine_registry(registry_path(registry=a.registry, comfy_root=a.comfy_root))
+    dry = dry_run_graphs(plan, base, a.phase, registry)
+    probe = probe_comfy_server_schema(url, graphs=dry["graphs"], registry=registry)
+    if probe["online"] and not probe["schema_ok"]:
+        raise ComfyUnavailable("; ".join(probe["errors"]))
     queue = sort_batch_queue(plan["assets"], a.phase)
     qa_path = a.qa_receipt or batch_output_dir(a.plan) / "qa" / "reroll_queue.json"
     return asyncio.run(_run_remote(url, a.plan, plan, queue, registry, base, a.phase, a.resume, qa_path)), 0
@@ -1644,6 +1701,7 @@ def _typeset(a):
         "badge": a.badge,
         "font_role": a.font_role,
         "require_lossless": not a.allow_lossy,
+        "allow_ui_overlap": getattr(a, "allow_ui_overlap", False),
     }
     if a.plan is None:
         if a.image is None or a.title is None or a.out is None:
@@ -1699,6 +1757,9 @@ def register(cli) -> None:
     plan = command("plan", "build the batch graphs for a phase without rendering", _plan, visual=False)
     plan_args(plan)
     engine_args(plan)
+    plan.add_argument("--probe-server", action="store_true",
+                      help="probe live ComfyUI /system_stats and /object_info, falling back cleanly offline")
+    plan.add_argument("--url", help="ComfyUI API URL for --probe-server (default: rig comfy.api_url)")
 
     studio = command("studio", "render a plan phase against the ComfyUI API", _studio, visual=True)
     plan_args(studio)
@@ -1753,4 +1814,6 @@ def register(cli) -> None:
                          help="override the preset font role")
     typeset.add_argument("--allow-lossy", action="store_true",
                          help="allow lossy VP8 fallback when lossless VP8L exceeds the WebP byte cap")
+    typeset.add_argument("--allow-ui-overlap", action="store_true",
+                         help="allow title/badge intrusion into the right-17%% mobile UI overlay zone")
     plan_args(typeset, required=False)

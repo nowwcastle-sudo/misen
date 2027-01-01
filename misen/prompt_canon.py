@@ -1286,6 +1286,12 @@ def _cmd_prompt_lint(args) -> int:
                                if isinstance(plan, dict) else None)
             res["scene_checks"] = extra
             res["ok"] = res["ok"] and extra["ok"]
+        from misen import visual_qa
+
+        probe_root = Path(args.plan).parent if args.plan else Path.cwd()
+        res["warnings"].extend(
+            visual_qa.pose_failure_warnings(probe_root, args.template_profile or None, args.pose)
+        )
     except (ProfileError, rig.RigError, OSError, ValueError) as exc:
         return _input_error(str(exc), args.out)
     _emit(res, args.out)

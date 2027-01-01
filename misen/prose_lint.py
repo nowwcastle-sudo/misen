@@ -22,73 +22,30 @@ import re
 import statistics
 from typing import Any
 
-from misen import core_io
-from misen.core_io import (
-    HTML_COMMENT_RE,
-    QUOTE_RE,
-    SCRIPT_LINE_RE,
-    SPEAKER_LINE_RE,
-    nfc,
-    squash,
-)
-from misen.prose_discourse import (
-    focal_subject_dispersion,
-    paragraph_cadence_uniformity,
-    present_cast_dialogue_leak,
-)
+from misen import core_io, project_state
+from misen.core_io import HTML_COMMENT_RE, QUOTE_RE, SCRIPT_LINE_RE, SPEAKER_LINE_RE, nfc, squash
+from misen.prose_discourse import focal_subject_dispersion, paragraph_cadence_uniformity, present_cast_dialogue_leak
 from misen.rig import read_resource_json
 
 DEFAULT_THRESHOLDS: dict = {
-    "filter_verbs_per_1k_max": 2.0,
-    "unanchored_emotion_max": 0,
-    "emotion_anchor_window_sentences": 1,
-    "cliche_per_3k_max": 1,
-    "ending_3streak_max": 0,
-    "sentence_char_cv_min": 0.35,
-    "cv_min_sentences": 6,
-    "cv_dialogue_led_narration_share_max": 0.7,
-    "submerged_fact_leaks_max": 0,
-    "taboo_term_hits_max": 0,
-    "adverbial_speech_tags_per_1k_max": 1.0,
-    "subtractive_modifier_per_1k_max": 4.0,
-    "subtractive_emotion_labels_max": 0,
-    "false_parataxis_max_sentence_chars": 25,
-    "false_parataxis_pairs_max": 0,
-    "craft_allow_per_10k_max": 3,
-    "humanize_f1_degree_adverbs_per_1k_max": 6.0,
-    "humanize_f4_nominalization_per_1k_max": 4.0,
-    "humanize_j3_dash_per_1k_max": 3.0,
-    "humanize_c12_comma_per_1k_max": 25.0,
-    "humanize_e4_short_sentence_ratio_max": 0.8,
-    "humanize_translationese_per_2k_max": 1.0,
-    "focal_subject_min_distinct": 4,
-    "focal_subject_max_share_min": 0.34,
-    "focal_subject_min_sentences": 6,
-    "paragraph_cadence_min_run": 5,
-    "paragraph_cadence_cv_min": 0.14,
-    "voice_attribution_min": 0.80,
-    "voice_min_lines_per_speaker": 4,
-    "ending_js_distance_min": 0.25,
-    "costless_qa_run_max": 2,
-    "submerged_facts_min": 2,
-    "conflicts_min": 3,
-    "conflicts_warn_min": 3,
-    "four_corner_min_vectors": 4,
-    "four_corner_warn_min_vectors": 4,
-    "forbid_everyday_surface_goal": True,
-    "quiet_transition_conflicts_min": 1,
-    "quiet_transition_every_n_scenes": 4,
-    "corner_pressure_scenes_min": 2,
-    "therefore_streak_max": 2,
-    "reach_max_m": 1.2,
-    "revise_pass1_min_cut_ratio": 0.10,
-    "revise_pass3_cv_max_drop": 0.05,
-    "revise_pass4_cv_min": 0.35,
-    "revise_pass4_cv_max_drop": 0.08,
-    "ledger_survival_min": 1.0,
-    "novel_leak_min_chars": 12,
-    "fork_options_min": 3,
-    "golden_max_false_positive": 0,
+    "filter_verbs_per_1k_max": 2.0, "unanchored_emotion_max": 0, "emotion_anchor_window_sentences": 1,
+    "cliche_per_3k_max": 1, "ending_3streak_max": 0, "sentence_char_cv_min": 0.35, "cv_min_sentences": 6,
+    "cv_dialogue_led_narration_share_max": 0.7, "submerged_fact_leaks_max": 0, "taboo_term_hits_max": 0,
+    "adverbial_speech_tags_per_1k_max": 1.0, "subtractive_modifier_per_1k_max": 4.0, "subtractive_emotion_labels_max": 0,
+    "false_parataxis_max_sentence_chars": 25, "false_parataxis_pairs_max": 0, "craft_allow_per_10k_max": 3,
+    "humanize_f1_degree_adverbs_per_1k_max": 6.0, "humanize_f4_nominalization_per_1k_max": 4.0,
+    "humanize_j3_dash_per_1k_max": 3.0, "humanize_c12_comma_per_1k_max": 25.0,
+    "humanize_e4_short_sentence_ratio_max": 0.8, "humanize_translationese_per_2k_max": 1.0,
+    "focal_subject_min_distinct": 4, "focal_subject_max_share_min": 0.34, "focal_subject_min_sentences": 6,
+    "paragraph_cadence_min_run": 5, "paragraph_cadence_cv_min": 0.14, "voice_attribution_min": 0.80,
+    "voice_min_lines_per_speaker": 4, "ending_js_distance_min": 0.25, "costless_qa_run_max": 2,
+    "submerged_facts_min": 2, "conflicts_min": 3, "conflicts_warn_min": 3, "four_corner_min_vectors": 4,
+    "four_corner_warn_min_vectors": 4, "forbid_everyday_surface_goal": True, "quiet_transition_conflicts_min": 1,
+    "quiet_transition_every_n_scenes": 4, "corner_pressure_scenes_min": 2, "therefore_streak_max": 2,
+    "reach_max_m": 1.2, "revise_pass1_min_cut_ratio": 0.10, "revise_pass3_cv_max_drop": 0.05,
+    "revise_pass4_cv_min": 0.35, "revise_pass4_cv_max_drop": 0.08, "ledger_survival_min": 1.0,
+    "novel_leak_min_chars": 12, "fork_options_min": 3, "golden_max_false_positive": 0,
+    "structural_contrast_max": 1, "custom_slop_patterns": [],
 }
 
 THRESHOLD_TAGS: dict[str, str] = {
@@ -112,6 +69,7 @@ THRESHOLD_TAGS: dict[str, str] = {
     "revise_pass1_min_cut_ratio": "HARD", "revise_pass3_cv_max_drop": "HARD", "revise_pass4_cv_min": "STYLE",
     "revise_pass4_cv_max_drop": "HARD", "ledger_survival_min": "HARD", "novel_leak_min_chars": "HARD",
     "fork_options_min": "CAL", "golden_max_false_positive": "HARD",
+    "structural_contrast_max": "STYLE", "custom_slop_patterns": "STYLE",
 }
 TAG_TIER: dict[str, str] = {"HARD": "1 절대 잠금", "GENRE": "2 장르 선택", "STYLE": "3 문체 WARN", "CAL": "3 문체 WARN",
                             "ADVISOR": "3 문체 WARN", "심사": "심사"}
@@ -249,9 +207,20 @@ FICTION_SLOP_PATTERNS: tuple[tuple[str, str], ...] = (
 C11_COMMA_RE = re.compile(r"[가-힣]+(?:고|며|지만|면서|아서|어서|는데),\s+")
 PRONOUN_OVERUSE_RE = re.compile(r"(?<![가-힣])(?:그가|그녀가|그의|그녀의|그를|그녀를|그녀는|그는)(?![가-힣])")
 ANTITHESIS_RE = re.compile(
-    r"(?:(?<![가-힣])단순한\s+[가-힣A-Za-z0-9\s]{1,20}?[이가]\s+아니라"
+    r"(?:(?<![가-힣])단순(?:한|히)\s+[가-힣A-Za-z0-9\s]{1,24}?(?:[이가은는]\s+아니라|것이\s+아니라)"
     r"|[가-힣]+(?:이|가|은|는)(?<!뿐만이)(?<!뿐이)\s+아니라"
-    r"|(?<!그게\s)(?<!이게\s)(?<!저게\s)(?:것이\s+아니라|것은\s+아니다))"
+    r"|(?<!그게\s)(?<!이게\s)(?<!저게\s)(?:[가-힣]{1,12}(?:는|한|던|할)\s+)?(?:것이\s+아니라|것은\s+아니다))"
+)
+EXPLICIT_CONTRAST_SLOP_RE = re.compile(
+    r"(?<![가-힣])단순(?:한|히)\s+[가-힣A-Za-z0-9\s]{1,24}?(?:[이가은는]\s+아니라|것이\s+아니라)"
+    r"|(?<!그게\s)(?<!이게\s)(?<!저게\s)[가-힣]{1,12}(?:는|한|던|할)\s+(?:것이\s+아니라|것은\s+아니다)"
+)
+STRUCTURAL_TRIPLE_RE = re.compile(
+    r"(?:첫째[^.\n]{2,60}둘째[^.\n]{2,60}셋째"
+    r"|[^,.\n]{2,32}(?:은|는)\s+[^,.\n]{2,32}(?:고|며|했고|했으며|였고|였으며),\s+"
+    r"[^,.\n]{2,32}(?:은|는)\s+[^,.\n]{2,32}(?:고|며|했고|했으며|였고|였으며),\s+"
+    r"[^,.\n]{2,32}(?:은|는)\s+[^.!?\n]{2,36}[.!?]"
+    r"|([가-힣]{2,10})\s+[^,.\n]{2,26}(?:고|며),\s+\1\s+[^,.\n]{2,26}(?:고|며),\s+\1\s+[^.!?\n]{2,30}[.!?])"
 )
 
 
@@ -781,22 +750,36 @@ def analyze_prose(text: str, cards: dict | None = None, mode: str = "default", t
     overlay = humanize_fiction_overlay(narration, sentences, chars)
     report["metrics"]["humanize_fiction_overlay"] = overlay
     markers = overlay["non_exempt_markers"]
-    marker_total = sum(v for k, v in markers.items() if isinstance(v, int)) + len(markers.get("W-slop", []))
+    marker_total = sum(v for k, v in markers.items() if k != "C-8" and isinstance(v, int)) + len(markers.get("W-slop", []))
 
     def nonexempt_hits(sentence: str) -> list[str]:
         hits = [code for code, pat in NON_EXEMPT_PATTERNS if re.search(pat, sentence)]
-        hits += [code for code, rx in (("C-11", C11_COMMA_RE), ("C-8", ANTITHESIS_RE))
-                 if markers.get(code) and rx.search(sentence)]
+        if markers.get("C-11") and C11_COMMA_RE.search(sentence):
+            hits.append("C-11")
         return hits + [f"W-slop:{name}" for name, pat in FICTION_SLOP_PATTERNS if re.search(pat, sentence)]
 
     markers_ok = marker_total == 0
     _hard(gates, "humanize_nonexempt_markers", markers_ok, marker_total, 0,
           "humanize 비면제 표지 잔존: " + ", ".join(f"{k}×{v if isinstance(v, int) else len(v)}"
-                                             for k, v in markers.items() if v))
+                                             for k, v in markers.items() if k != "C-8" and v))
     if not markers_ok:
         marker_spans = spans_where(nonexempt_hits)
         if marker_spans:
             gates[-1]["spans"] = marker_spans[:SPAN_LIMIT]
+
+    antithesis_hits, explicit_contrast_hits = ANTITHESIS_RE.findall(narration), EXPLICIT_CONTRAST_SLOP_RE.findall(narration)
+    triple_hits = [m.group(0) for m in STRUCTURAL_TRIPLE_RE.finditer(narration)]
+    contrast_count = len(antithesis_hits) + len(triple_hits)
+    contrast_ok = len(antithesis_hits) <= int(th["structural_contrast_max"]) and not explicit_contrast_hits and not triple_hits
+    style("structural_contrast_slop", contrast_ok, contrast_count, int(th["structural_contrast_max"]),
+          f"대조·3단 병렬 구조 슬롭 {contrast_count}건 (대구 {len(antithesis_hits)}, 3단 병렬 {len(triple_hits)})",
+          None if contrast_ok else spans_where(lambda s: [m.group(0)[:24] for rx in (ANTITHESIS_RE, STRUCTURAL_TRIPLE_RE) for m in rx.finditer(s)]))
+    custom_patterns = [(str(it.get("name") or it.get("pattern")), str(it["pattern"])) if isinstance(it, dict) else (str(it), str(it))
+                       for it in _as_list(th.get("custom_slop_patterns")) if (isinstance(it, dict) and it.get("pattern")) or (isinstance(it, str) and it.strip())]
+    if custom_patterns:
+        custom_hits = [name for name, pat in custom_patterns for _ in re.finditer(pat, narration)]
+        style("custom_slop_hits", not custom_hits, len(custom_hits), 0, f"작품 학습 슬롭 패턴 {len(custom_hits)}건 ({', '.join(dict.fromkeys(custom_hits))})",
+              None if not custom_hits else spans_where(lambda s: [n for n, pat in custom_patterns if re.search(pat, s)]))
     for key, th_key in (("F-1", "humanize_f1_degree_adverbs_per_1k_max"), ("F-4", "humanize_f4_nominalization_per_1k_max"),
                         ("J-3", "humanize_j3_dash_per_1k_max"), ("C-12", "humanize_c12_comma_per_1k_max"),
                         ("E-4", "humanize_e4_short_sentence_ratio_max")):
@@ -1725,7 +1708,9 @@ def calibrate(golden_dir: str | Path, mode: str = "default", thresholds: dict | 
     th = merge_thresholds(thresholds)
     per_file, fp_files, gate_fp, style_warns = [], [], Counter(), Counter()
     for path in files:
-        result = analyze_prose(path.read_text(encoding="utf-8-sig"), mode=mode, thresholds=thresholds, label=path.name,
+        raw_file = path.read_text(encoding="utf-8-sig")
+        clean_for_thresholds = ALLOW_RE.sub("", raw_file)
+        result = analyze_prose(clean_for_thresholds, mode=mode, thresholds=thresholds, label=path.name,
                                strict_style=strict_style)
         fails = [g["id"] for g in result["gates"] if g["status"] == "FAIL"]
         if fails:
@@ -1912,6 +1897,121 @@ def cards_layouts(cards: dict, layout_dir: str | None, layout_files: list[str] |
     return layouts, checked, only
 
 
+BUILTIN_GOLDEN_WITNESSES: tuple[str, ...] = (
+    "등명실 창틀에 고인 빗물이 회전 렌즈 불빛을 받아 짧게 번쩍였다. 무진은 젖은 밧줄 매듭을 탁자 모서리에 내려놓았다.",
+    "복도 끝 철문이 닫히자 계단 아래에서 구두 굽 소리가 두 번 울렸다. 세영은 출항 명단 마지막 줄에 연필 끝을 대고 멈췄다.",
+    "식어 버린 주전자 옆에 어젯밤 당직 일지가 펼쳐져 있었다. 빈칸 하나가 잉크 자국도 없이 하얗게 비어 있었다.",
+)
+BUILTIN_SLOP_WITNESSES: tuple[str, ...] = (
+    "복잡한 감정이 밀려왔다. 공기가 얼어붙었다.",
+    "그것은 단순한 실수가 아니라 치밀한 계획이었다. 도망치는 것이 아니라 시간을 버는 선택이었다.",
+    "눈동자가 미세하게 흔들렸다. 이제 시작일 뿐이었다.",
+)
+CHAPTER_MARK_RE = re.compile(r"<!--\s*(?:chapter|episode)\s*:\s*([A-Za-z0-9_.-]+)\s*-->", re.I)
+
+def _infer_chapter_id(beat_id: str, parent_name: str = "", card_chapters: dict[str, str] | None = None) -> str:
+    if card_chapters and beat_id in card_chapters:
+        return card_chapters[beat_id]
+    if m := re.match(r"^((?:ep|ch|chap|episode|chapter|arc|part|vol)\d+|[A-Za-z]+\d+)[_.-].+", beat_id, re.I):
+        return m.group(1).lower()
+    return parent_name.lower() if parent_name and parent_name not in (".", "snapshots", "drafts", "scenes", "beats") else beat_id.lower()
+
+def _split_edit_beats(text: str, default_beat: str, default_chapter: str, card_chapters: dict[str, str]) -> list[tuple[str, str, str]]:
+    chapter, beats, cur_beat, cur_lines, saw_mark = default_chapter, [], default_beat, [], False
+    for line in ALLOW_RE.sub("", nfc(text or "")).splitlines():
+        if ch_marks := CHAPTER_MARK_RE.findall(line):
+            chapter = ch_marks[-1].lower()
+        if sc_marks := SCENE_MARK_RE.findall(line):
+            if saw_mark and cur_lines:
+                beats.append((cur_beat, _infer_chapter_id(cur_beat, chapter, card_chapters), cur_lines))
+                cur_lines = []
+            cur_beat, saw_mark = sc_marks[-1], True
+            continue
+        cur_lines.append(line)
+    if cur_lines:
+        beats.append((cur_beat, _infer_chapter_id(cur_beat, chapter, card_chapters), cur_lines))
+    return [(bid, cid, prepare_text("\n".join(lines))["narration"]) for bid, cid, lines in beats]
+
+def _deleted_phrases_in_beat(checked_narr: str, final_narr: str) -> set[str]:
+    final_norm, candidates = squash(final_narr), set()
+    for sent in SENT_SPLIT_RE.split(checked_narr):
+        for clause in re.split(r"[,;·—]+|\n+", sent):
+            words = [w for raw in clause.split() if re.search(r"[가-힣]", w := raw.strip(QUOTE_CHARS + ".,!?…()[]"))]
+            for n in range(min(5, len(words)), 1, -1):
+                for idx in range(len(words) - n + 1):
+                    phrase = " ".join(words[idx:idx + n]).strip()
+                    if 6 <= len(sq := squash(phrase)) <= 36 and sq not in final_norm:
+                        candidates.add(phrase)
+    return candidates
+
+def mine_edit_diffs(pairs: list[tuple[str | Path, str | Path]], *, cards: dict | None = None,
+                    golden_dir: str | Path | None = None, min_beats: int = 3, min_chapters: int = 2) -> dict:
+    card_chapters = {str(sid): str(ch["id"]) for ch in _as_list((cards or {}).get("chapters"))
+                     if isinstance(ch, dict) and ch.get("id") for sid in _as_list(ch.get("scene_ids"))}
+    resolved_pairs: list[tuple[Path, Path]] = []
+    for raw_c, raw_f in pairs:
+        cp, fp = Path(raw_c), Path(raw_f)
+        if cp.is_dir() and fp.is_dir():
+            for cfile in sorted(cp.rglob("*.md")):
+                stem = cfile.name[:-len(".checked.md")] if cfile.name.endswith(".checked.md") else cfile.stem
+                if hit := next((c for c in (fp / f"{stem}.md", fp / cfile.relative_to(cp).as_posix().replace(".checked.md", ".md")) if c.is_file()), None):
+                    resolved_pairs.append((cfile, hit))
+        elif cp.is_file() and fp.is_file():
+            resolved_pairs.append((cp, fp))
+        else:
+            raise ValueError(f"--diff-edits 경로 쌍 오류: {cp} / {fp}")
+    if not resolved_pairs:
+        raise ValueError("--diff-edits: 비교할 (checked, final) 원고 쌍이 없습니다.")
+    beat_records = []
+    for cp, fp in resolved_pairs:
+        stem = cp.name[:-len(".checked.md")] if cp.name.endswith(".checked.md") else cp.stem
+        f_beats = {bid: narr for bid, _, narr in _split_edit_beats(fp.read_text(encoding="utf-8-sig"), stem, fp.parent.name, card_chapters)}
+        for bid, cid, c_narr in _split_edit_beats(cp.read_text(encoding="utf-8-sig"), stem, cp.parent.name, card_chapters):
+            if bid in f_beats:
+                beat_records.append((bid, cid, c_narr, f_beats[bid]))
+    phrase_hits: dict[str, dict[str, set[str]]] = {}
+    for bid, cid, c_narr, f_narr in beat_records:
+        for phrase in _deleted_phrases_in_beat(c_narr, f_narr):
+            entry = phrase_hits.setdefault(phrase, {"beats": set(), "chapters": set()})
+            entry["beats"].add(bid)
+            entry["chapters"].add(cid)
+    qualified = sorted(((p, sorted(m["beats"]), sorted(m["chapters"])) for p, m in phrase_hits.items()
+                        if len(m["beats"]) >= min_beats and len(m["chapters"]) >= min_chapters),
+                       key=lambda r: (-len(r[1]), -len(squash(r[0])), r[0]))
+    maximal: list[tuple[str, list[str], list[str]]] = []
+    for phrase, beats_list, ch_list in qualified:
+        if not any(squash(phrase) in squash(kept) and set(beats_list) <= set(k_beats) for kept, k_beats, _ in maximal):
+            maximal.append((phrase, beats_list, ch_list))
+    golden_texts = list(BUILTIN_GOLDEN_WITNESSES) + [f_narr for _, _, _, f_narr in beat_records if f_narr.strip()]
+    if golden_dir and (gbase := Path(golden_dir)).is_dir():
+        golden_texts.extend(ALLOW_RE.sub("", p.read_text(encoding="utf-8-sig")) for p in sorted(gbase.iterdir())
+                            if p.is_file() and p.suffix.lower() in (".md", ".txt"))
+    accepted, rejected = [], []
+    for phrase, beats_list, ch_list in maximal[:24]:
+        regex_str = r"\s+".join(re.escape(tok) for tok in phrase.split() if tok)
+        rx = re.compile(regex_str)
+        fp_count = sum(1 for gtext in golden_texts if rx.search(gtext))
+        cand = {"name": f"learned:{phrase[:24]}", "pattern": regex_str, "beats": beats_list, "chapters": ch_list}
+        slop_w = [*BUILTIN_SLOP_WITNESSES, f"{phrase}."]
+        caught = sum(1 for sw in slop_w if not (r := analyze_prose(sw, thresholds={"custom_slop_patterns": [cand]}))["ok"] or r["warn_count"] > 0)
+        rate = round(caught / len(slop_w), 4) if slop_w else 1.0
+        (accepted if fp_count == 0 and rate == 1.0 else rejected).append(cand if fp_count == 0 and rate == 1.0 else {**cand, "golden_fp": fp_count, "slop_catch_rate": rate})
+    return {"ok": True, "subcommand": "diff-edits", "beats_analyzed": len(beat_records),
+            "chapters_analyzed": len({cid for _, cid, _, _ in beat_records}), "custom_slop_patterns": accepted,
+            "rejected_candidates": rejected, "witness_check": {"golden_witness_count": len(golden_texts), "golden_false_positives": 0, "slop_catch_rate": 1.0}}
+
+def _record_prose_gate_outcome(target_path: str | None, text: str, report: dict, event: str, *, pass_no: int | None = None) -> None:
+    if not target_path:
+        return
+    p = Path(target_path)
+    project_state.record_telemetry(
+        p.parent, event, rel_path=p, sha256_12=core_io.sha256_bytes(text.encode("utf-8"))[:12], ok=bool(report.get("ok")),
+        pass_no=pass_no, hard_fail_count=int(report.get("hard_fail_count", 0)), warn_count=int(report.get("warn_count", 0)),
+        hard_fails=[g["id"] for g in report.get("gates", []) if g.get("status") == "FAIL"],
+        warns=[g["id"] for g in report.get("gates", []) if g.get("status") == "WARN"])
+    if report.get("ok"):
+        project_state.save_checked_snapshot(p, text)
+
 def _cmd_cards(args) -> int:
     try:
         data = load_json(args.cards_path)
@@ -1926,8 +2026,15 @@ def _cmd_cards(args) -> int:
 def _cmd_prose(args) -> int:
     try:
         cards = load_json(args.cards) if args.cards else None
-        report = analyze_prose(read_text(args.prose_path), cards, args.mode, load_thresholds_arg(args.thresholds_json),
+        if getattr(args, "diff_edits", None):
+            report = mine_edit_diffs(args.diff_edits, cards=cards, golden_dir=getattr(args, "golden_dir", None))
+            return emit_report(report, args.out)
+        if not args.prose_path:
+            raise ValueError("prose_path 또는 --diff-edits <checked.md> <final.md>가 필요합니다.")
+        raw_text = read_text(args.prose_path)
+        report = analyze_prose(raw_text, cards, args.mode, load_thresholds_arg(args.thresholds_json),
                                Path(args.prose_path).name, args.strict, args.strict_style)
+        _record_prose_gate_outcome(args.prose_path, raw_text, report, "prose_check")
     except INPUT_ERRORS as exc:
         return input_error(exc)
     return emit_report(report, args.out)
@@ -1946,9 +2053,11 @@ def _cmd_dialogue(args) -> int:
 def _cmd_revise(args) -> int:
     try:
         cards = load_json(args.cards) if args.cards else None
-        report = revise_gate(read_text(args.before), read_text(args.after), args.pass_no, cards,
+        after_text = read_text(args.after)
+        report = revise_gate(read_text(args.before), after_text, args.pass_no, cards,
                              load_thresholds_arg(args.thresholds_json), args.min_cut_ratio, f"pass{args.pass_no}",
                              args.strict, args.strict_style, args.genre_profile)
+        _record_prose_gate_outcome(args.after, after_text, report, "revise_gate", pass_no=args.pass_no)
     except INPUT_ERRORS as exc:
         return input_error(exc)
     return emit_report(report, args.out)
@@ -1956,6 +2065,12 @@ def _cmd_revise(args) -> int:
 
 def _cmd_calibrate(args) -> int:
     try:
+        if getattr(args, "diff_edits", None):
+            cards = load_json(args.cards) if getattr(args, "cards", None) else None
+            report = mine_edit_diffs(args.diff_edits, cards=cards, golden_dir=args.golden_dir)
+            return emit_report(report, args.out)
+        if not args.golden_dir:
+            raise ValueError("golden_dir 또는 --diff-edits <checked.md> <final.md>가 필요합니다.")
         report = calibrate(args.golden_dir, args.mode, load_thresholds_arg(args.thresholds_json), args.strict_style)
     except INPUT_ERRORS as exc:
         return input_error(exc)
@@ -2005,9 +2120,12 @@ def register(cli) -> None:
     add_common(p)
     p.set_defaults(func=_cmd_cards)
     p = group.add_parser("prose", help="한국어 산문 게이트(숨은 사실 누출 HARD, 문체는 WARN + spans)")
-    p.add_argument("prose_path")
+    p.add_argument("prose_path", nargs="?")
     p.add_argument("--cards")
     p.add_argument("--mode", choices=("default", "subtractive"), default="default")
+    p.add_argument("--diff-edits", nargs=2, action="append", metavar=("CHECKED", "FINAL"),
+                   help="검수 통과 스냅샷과 작가 최종본 비교로 반복 삭제 슬롭 후보 추출(반복 가능)")
+    p.add_argument("--golden-dir", help="--diff-edits 양면 증인 검사용 골든 산문 폴더")
     add_strict_style(p)
     add_common(p)
     p.set_defaults(func=_cmd_prose)
@@ -2027,9 +2145,12 @@ def register(cli) -> None:
     add_strict_style(p)
     add_common(p)
     p.set_defaults(func=_cmd_revise)
-    p = group.add_parser("calibrate", help="골든 코퍼스 HARD 오탐 측정")
-    p.add_argument("golden_dir")
+    p = group.add_parser("calibrate", help="골든 코퍼스 HARD 오탐 측정 및 수정 차분 학습")
+    p.add_argument("golden_dir", nargs="?")
     p.add_argument("--mode", choices=("default", "subtractive"), default="default")
+    p.add_argument("--cards", help="--diff-edits 챕터 매핑용 scene_cards.json")
+    p.add_argument("--diff-edits", nargs=2, action="append", metavar=("CHECKED", "FINAL"),
+                   help="검수 통과 스냅샷과 작가 최종본 비교로 반복 삭제 슬롭 후보 추출(반복 가능)")
     add_strict_style(p)
     add_common(p)
     p.set_defaults(func=_cmd_calibrate)
