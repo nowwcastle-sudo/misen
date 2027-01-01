@@ -30,7 +30,7 @@ def main() -> int:
     if os.environ.get("MISEN_DISABLE_HOOKS") == "1":
         return _emit({"decision": "allow"} if hint_agy else {})
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8", "replace").strip()
+        raw = sys.stdin.buffer.read().decode("utf-8-sig", "replace").strip()
         data = json.loads(raw) if raw else {}
     except Exception:
         return _emit({})

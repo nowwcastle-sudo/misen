@@ -59,10 +59,9 @@ def _run_powershell_hook(cmd_windows: str, payload: dict, *, cwd: Path) -> tuple
         env.pop(k, None)
     ps_exe = shutil.which("powershell.exe") or shutil.which("pwsh")
     assert ps_exe is not None, "powershell.exe or pwsh required on Windows"
-    ps_script = f"$global:LASTEXITCODE=0; [Console]::In.ReadLine() | {cmd_windows}"
     line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
     proc = subprocess.run(
-        [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd_windows],
         input=line,
         cwd=str(cwd),
         env=env,
@@ -674,10 +673,13 @@ class SafeResolveUnderAndSchemaProbeTests(MisenTestCase):
         wrapped = typeset.balance_korean_clauses("폭풍 전야 등명실의 비어 있는 마지막 당직 일지")
         self.assertEqual(wrapped.count("\n"), 1)
 
+        sample_title = "대비 부족 제목" if src_font is not None else "Low Contrast Title"
+        overlap_title = "우측 안전영역 침범 테스트" if src_font is not None else "Right Safe Zone Overlap Test"
+
         low_contrast = self.tmp / "low_contrast.json"
         low_contrast.write_text(json.dumps({"fill": "#777777", "stroke_fill": "#666666"}), encoding="utf-8")
         with self.assertRaises(ValueError):
-            typeset.compose_poster_cover(master, "대비 부족 제목", self.tmp / "bad_c.png", preset=low_contrast)
+            typeset.compose_poster_cover(master, sample_title, self.tmp / "bad_c.png", preset=low_contrast)
 
         intrude_preset = self.tmp / "intrude.json"
         intrude_preset.write_text(
@@ -685,10 +687,10 @@ class SafeResolveUnderAndSchemaProbeTests(MisenTestCase):
             encoding="utf-8",
         )
         with self.assertRaises(ValueError):
-            typeset.compose_poster_cover(master, "우측 안전영역 침범 테스트", self.tmp / "bad_ui.png", preset=intrude_preset)
+            typeset.compose_poster_cover(master, overlap_title, self.tmp / "bad_ui.png", preset=intrude_preset)
 
         allowed = typeset.compose_poster_cover(
-            master, "우측 안전영역 침범 테스트", self.tmp / "ok_ui.png", preset=intrude_preset, allow_ui_overlap=True
+            master, overlap_title, self.tmp / "ok_ui.png", preset=intrude_preset, allow_ui_overlap=True
         )
         self.assertTrue(allowed["ok"])
         self.assertTrue(allowed["ui_right17_intrusion"])

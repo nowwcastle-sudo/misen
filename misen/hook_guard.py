@@ -228,7 +228,7 @@ def _protected_hit(raw_path: str, ws_dir: Path) -> str | None:
     if root is None:
         return None
     try:
-        rel_posix = Path(os.path.abspath(cand)).relative_to(Path(os.path.abspath(root))).as_posix()
+        rel_posix = cand.resolve(strict=False).relative_to(root.resolve(strict=False)).as_posix()
     except ValueError:
         return None
     low_rel = rel_posix.lower()
