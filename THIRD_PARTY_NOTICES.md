@@ -4,7 +4,7 @@ misen ships no third-party model weights, fonts, binaries or images. It calls to
 
 ## Non-affiliation
 
-misen is an independent open-source project. It is **not affiliated with, endorsed by, sponsored by or supported by Wrtn Technologies or the Crack service** (crack.wrtn.ai). "Crack" and "Wrtn" are names of their respective owners and are used here only to describe which platform the unofficial `crack` target adapter formats for. The adapter encodes publicly observable input limits and exposure rules as of its last verification; they can change without notice and may be out of date. Do not rely on the adapter as an authority on platform rules, and do not use it to circumvent any platform's terms or review.
+misen is an independent open-source project. It is **not affiliated with, endorsed by, sponsored by or supported by Wrtn Technologies or the Crack service** (crack.wrtn.ai). "Crack" and "Wrtn" are names of their respective owners and are used here only to describe which platform the unofficial `crack` target adapter formats for. The adapter encodes publicly observable input limits and exposure rules; they can change without notice and may be out of date. Do not rely on the adapter as an authority on platform rules, and do not use it to circumvent any platform's terms or review.
 
 ## Models: two licence axes
 
@@ -27,12 +27,11 @@ A weights licence can restrict commercial use of the weights while the model car
 | Tool | Use | Licence note |
 |---|---|---|
 | ComfyUI and custom nodes | local image generation server | ComfyUI is GPL-3.0; each custom node has its own licence. |
-| Blender, Angelo | headless 3D stage rendering | Blender is GPL; Angelo is a separate product under its own terms. misen runs them as external programs. |
+| Blender, Angelo | optional headless 3D stage rendering | Blender is GPL; Angelo is a separate product under its own terms. misen runs them as external programs. |
 | `nlm` command line | optional NotebookLM mirror | its own licence and the NotebookLM service terms. |
 | `colab` command line | optional rented GPU | its own licence and the Google Colab terms. |
-| Claude Code, Codex, Antigravity, Hermes | agent harnesses; judge runners | their own licences and service terms. |
+| Claude Code, Codex, Antigravity, Hermes | agent harnesses | their own licences and service terms. |
 | Pillow, numpy | pixel commands (optional extras) | permissive open-source licences. |
-| OpenSSH `ssh-keygen` | release signature verification | BSD-style licence. |
 
 ## Fonts
 

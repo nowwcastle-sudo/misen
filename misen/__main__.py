@@ -17,7 +17,7 @@ from pathlib import Path
 REGISTRARS = (
     "misen.rig",
     "misen.protocol",
-    "misen.gate",
+    "misen.project_state",
     "misen.nlm_vault",
     "misen.prose_lint",
     "misen.targets.novel",
@@ -28,7 +28,6 @@ REGISTRARS = (
     "misen.stage_3d",
     "misen.colab_burst",
     "misen.installer",
-    "misen.mcp_server",
 )
 REEXEC_FLAG = "_MISEN_VISUAL_REEXEC"
 VISUAL_HINT = "Install visual extras: pip install '.[visual]' or configure python.visual in rig.json"
@@ -54,7 +53,7 @@ class Cli:
         return self._groups[name]
 
     def command(self, name: str, help_text: str) -> argparse.ArgumentParser:
-        """Add a top-level command without sub-commands (``misen install``, ``misen submit``)."""
+        """Add a top-level command without sub-commands (``misen install``, ``misen release``)."""
         return self._top.add_parser(name, help=help_text, description=help_text)
 
 

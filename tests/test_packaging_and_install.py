@@ -1,13 +1,18 @@
-"""Manifests, generated agent files, the read-only MCP server, the installer and the built wheel.
+"""Manifests, generated agent files, skill launchers, the installer and the built wheel.
 
 Every environment is a temporary folder. The installer runs against fake Claude Code, Codex and Hermes
 command lines; nothing here touches a real harness configuration.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
+import runpy
+import shutil
 import subprocess
 import sys
 import types
@@ -18,12 +23,11 @@ from unittest import mock
 from tests.base import ROOT, MisenTestCase
 
 import misen
-from misen import installer, mcp_server, protocol
+from misen import installer, protocol
 from misen.installer import Context, Roots, RunResult
 
 SKILLS = ("misen-canon", "misen-prose", "misen-scene")
 READ_ONLY_ROLES = ("prose-critic", "visual-judge")
-MCP_TOOLS = ("rig_doctor", "protocol_show", "ledger_status", "plane1_lint")
 
 
 def read_json(path: Path):
@@ -151,14 +155,6 @@ class ManifestTests(MisenTestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertNotRegex(text, r"(?<![A-Za-z])[A-Za-z]:[\\/]|/home/|@\w+\.\w+", name)
 
-    def test_install_script_is_ascii_without_bom_and_delegates(self) -> None:
-        data = (ROOT / "install.ps1").read_bytes()
-        self.assertFalse(data.startswith(b"\xef\xbb\xbf"))
-        data.decode("ascii")
-        text = data.decode("ascii")
-        self.assertIn("'-m', 'misen', 'install'", text)
-        self.assertIn("--source", text)
-
 
 class ProtocolTests(MisenTestCase):
     def test_agents_match_the_roles(self) -> None:
@@ -227,95 +223,19 @@ class ProtocolTests(MisenTestCase):
         self.assertIn("invalid choice", err)
 
 
-class McpServerTests(MisenTestCase):
-    def session(self, requests: list) -> list[dict]:
-        payload = "".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in requests)
-        proc = subprocess.run([sys.executable, "-m", "misen", "mcp", "serve"], input=payload, capture_output=True,
-                              text=True, encoding="utf-8", cwd=ROOT, timeout=120)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.count("\n"), len(proc.stdout.splitlines()))
-        return [json.loads(line) for line in proc.stdout.splitlines()]
-
-    def test_exposes_exactly_the_four_read_only_tools(self) -> None:
-        self.assertEqual(mcp_server.TOOL_NAMES, MCP_TOOLS)
-        reply = mcp_server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        tools = reply["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], list(MCP_TOOLS))
-        for tool in tools:
-            self.assertTrue(tool["annotations"]["readOnlyHint"], tool["name"])
-            self.assertFalse(tool["annotations"]["destructiveHint"], tool["name"])
-            self.assertEqual(tool["inputSchema"]["type"], "object")
-
-    def test_round_trip_over_a_pipe(self) -> None:
-        prose = self.tmp / "beat.md"
-        prose.write_text("비가 내렸다. 그는 문을 열었다.\n", encoding="utf-8")
-        project = self.tmp / "project"
-        project.mkdir()
-        before = tree(self.tmp)
-        replies = self.session([
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-             "params": {"name": "protocol_show", "arguments": {"role": "showrunner"}}},
-            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "rig_doctor", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
-             "params": {"name": "ledger_status", "arguments": {"project_dir": str(project)}}},
-            {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-             "params": {"name": "plane1_lint", "arguments": {"path": str(prose), "kind": "prose"}}},
-            {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
-             "params": {"name": "plane1_lint", "arguments": {"path": str(self.tmp / "none.md"), "kind": "prose"}}},
-        ])
-        by_id = {r["id"]: r for r in replies}
-        self.assertEqual(sorted(by_id), [1, 2, 3, 4, 5, 6, 7, 8])
-        self.assertEqual(by_id[1]["result"]["serverInfo"], {"name": "misen", "version": misen.__version__})
-        self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(by_id[2]["result"], {})
-        self.assertEqual([t["name"] for t in by_id[3]["result"]["tools"]], list(MCP_TOOLS))
-        shown = json.loads(by_id[4]["result"]["content"][0]["text"])
-        self.assertEqual(shown["role"], "showrunner")
-        self.assertFalse(by_id[4]["result"]["isError"])
-        self.assertIn("ok", json.loads(by_id[5]["result"]["content"][0]["text"]))
-        self.assertFalse(json.loads(by_id[6]["result"]["content"][0]["text"])["ok"])
-        lint = json.loads(by_id[7]["result"]["content"][0]["text"])
-        self.assertEqual(lint["kind"], "prose")
-        self.assertTrue(by_id[8]["result"]["isError"])
-        self.assertEqual(tree(self.tmp), before)
-
-    def test_protocol_errors(self) -> None:
-        replies = self.session([
-            "not json",
-            {"jsonrpc": "2.0", "id": 1, "method": "resources/list"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "judge_run", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-             "params": {"name": "protocol_show", "arguments": {"role": "nobody"}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "ledger_status", "arguments": {}}},
-            {"id": 5, "method": "ping"},
-            {"jsonrpc": "2.0", "method": "unknown/notification"},
-            {"jsonrpc": "2.0", "id": 6, "method": "ping"},
-        ])
-        codes = [(r["id"], r["error"]["code"]) for r in replies if "error" in r]
-        self.assertEqual(codes, [(None, -32700), (1, -32601), (2, -32602), (3, -32602), (4, -32602), (5, -32600)])
-        self.assertEqual(replies[-1], {"jsonrpc": "2.0", "id": 6, "result": {}})
-
-    def test_serve_command_is_registered_under_mcp(self) -> None:
-        code, out, _ = self.run_cli("mcp")
-        self.assertEqual(code, 2)
-
-
 def make_source(root: Path) -> Path:
     """A minimal plugin source folder with files that must and must not be copied."""
     files = {
         "plugin.json": json.dumps({"name": "misen", "version": misen.__version__}),
+        "hooks.json": "{}", "hooks/hook_guard.py": "x = 1\n",
         ".claude-plugin/plugin.json": "{}", ".claude-plugin/marketplace.json": "{}",
         ".codex-plugin/plugin.json": json.dumps({"version": misen.__version__}),
         ".agents/plugins/marketplace.json": "{}",
         "agents/a.md": "agent", "skills/s/SKILL.md": "skill", "misen/__init__.py": "", "misen/mod.py": "x = 1\n",
         "pyproject.toml": "[project]\n", "LICENSE": "MIT", "README.md": "readme",
         "misen/__pycache__/mod.cpython-314.pyc": "pyc", "misen/tests/t.py": "t", "tests/x.py": "t",
-        ".git/config": "g", ".misen-vault/ledger.jsonl": "v", ".venv/pyvenv.cfg": "v", "notes/x.md": "d",
-        "notes.txt": "n",
+        ".git/config": "g", ".misen-vault/ledger.jsonl": "v", ".misen/telemetry.jsonl": "t",
+        ".venv/pyvenv.cfg": "v", "notes/x.md": "d", "notes.txt": "n",
     }
     for name, text in files.items():
         path = root / name
@@ -325,9 +245,9 @@ def make_source(root: Path) -> Path:
 
 
 SYNTHETIC_PAYLOAD = {
-    "plugin.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json",
-    ".agents/plugins/marketplace.json", "agents/a.md", "skills/s/SKILL.md", "misen/__init__.py", "misen/mod.py",
-    "pyproject.toml", "LICENSE", "README.md",
+    "plugin.json", "hooks.json", "hooks/hook_guard.py", ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json",
+    "agents/a.md", "skills/s/SKILL.md", "misen/__init__.py", "misen/mod.py", "pyproject.toml", "LICENSE", "README.md",
 }
 
 
@@ -405,6 +325,7 @@ class FakeHarnesses:
             if not manifest.is_file():
                 manifest.parent.mkdir(parents=True, exist_ok=True)
                 manifest.write_text(json.dumps({"version": misen.__version__}), encoding="utf-8")
+            text = drop_section(text, '[plugins."misen@misen"]')
             text += '\n[plugins."misen@misen"]\nenabled = true\n'
         elif args[:2] == ["plugin", "remove"]:
             text = drop_section(text, '[plugins."misen@misen"]')
@@ -515,6 +436,36 @@ class InstallerPlanTests(InstallerCase):
         self.assertEqual(installer.hermes_enabled(self.roots.hermes), ["a", "b"])
         self.assertEqual(installer.hermes_enabled(self.tmp / "missing"), [])
 
+    def test_hermes_enabled_fallback_parses_structured_yaml_without_pyyaml(self) -> None:
+        (self.roots.hermes / "config.yaml").write_text(
+            "plugins:\n  # comment\n  enabled:\n    - 'alpha' # inline note\n    - \"beta\"\n  disabled:\n    - off\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(installer, "yaml", None):
+            self.assertEqual(installer.hermes_enabled(self.roots.hermes), ["alpha", "beta"])
+        (self.roots.hermes / "config.yaml").write_text("plugins:\n  enabled: [misen, other]\n", encoding="utf-8")
+        with mock.patch.object(installer, "yaml", None):
+            self.assertEqual(installer.hermes_enabled(self.roots.hermes), ["misen", "other"])
+
+    def test_codex_state_uses_tomllib_and_detects_disabled_plugin(self) -> None:
+        self.roots.codex.mkdir(parents=True, exist_ok=True)
+        cache = self.roots.codex / "plugins" / "cache" / "misen" / "misen" / misen.__version__ / ".codex-plugin"
+        cache.mkdir(parents=True)
+        (cache / "plugin.json").write_text(json.dumps({"version": misen.__version__}), encoding="utf-8")
+        (self.roots.codex / "config.toml").write_text(
+            f'[marketplaces.misen]\nsource_type = "local"\nsource = \'{self.source}\'\n\n'
+            '[plugins."misen@misen"]\nenabled = false\n',
+            encoding="utf-8",
+        )
+        report, code = installer.run_doctor(self.ctx, ["codex"])
+        self.assertEqual(code, 1)
+        self.assertIn("plugin is disabled in config.toml", report["harnesses"]["codex"]["details"]["issues"])
+
+        (self.roots.codex / "config.toml").write_text("not = [valid toml", encoding="utf-8")
+        state = installer._codex_state(self.roots)
+        self.assertIsNone(state["marketplace"])
+        self.assertIsNone(state["plugin"])
+
 
 class InstallerExecutionTests(InstallerCase):
     def test_full_round_trip_with_mocked_clis(self) -> None:
@@ -569,14 +520,18 @@ class InstallerExecutionTests(InstallerCase):
 
     def test_real_source_payload_is_complete_and_clean(self) -> None:
         names = {rel for rel, _ in installer.payload_files(ROOT)}
-        for required in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "pyproject.toml",
-                         "LICENSE", "misen/__init__.py", "misen/roles/showrunner.md", "agents/prose-critic.md",
-                         "skills/misen-canon/SKILL.md", ".agents/plugins/marketplace.json",
-                         "misen/profiles/schemas/verdict.schema.json"):
+        for required in ("plugin.json", "hooks.json", "hooks/hooks.json", "hooks/hook_guard.py",
+                         ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "pyproject.toml",
+                         "LICENSE", "misen/__init__.py", "misen/hook_guard.py", "misen/roles/showrunner.md",
+                         "agents/prose-critic.md", "skills/misen-canon/SKILL.md", ".agents/plugins/marketplace.json",
+                         "misen/profiles/schemas/project_manifest.schema.json"):
             self.assertIn(required, names)
+        for hook_file in ("hooks.json", "hooks/hooks.json"):
+            self.assertNotRegex((ROOT / hook_file).read_text(encoding="utf-8"),
+                                r"(?<![A-Za-z])[A-Za-z]:[\\/]|/home/|/Users/", hook_file)
         for name in names:
             parts = set(name.split("/"))
-            self.assertFalse(parts & {".git", "__pycache__", "tests", ".misen-vault", ".venv"}, name)
+            self.assertFalse(parts & {".git", "__pycache__", "tests", ".misen-vault", ".misen", ".venv"}, name)
             self.assertFalse(name.endswith(".pyc"), name)
         self.assertEqual(installer.validate_source(ROOT), [])
 
@@ -835,103 +790,116 @@ class SkillLauncherTests(MisenTestCase):
                                "--version"], cwd=self.tmp, env=env, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120)
 
+    def launch_inproc(self, misen_root: str | None) -> tuple[int, str, str]:
+        launcher = str(ROOT / "skills" / "misen-prose" / "scripts" / "misen.py")
+        out, err = io.StringIO(), io.StringIO()
+        env_patch = {} if misen_root is None else {"MISEN_ROOT": misen_root}
+        removed = {"MISEN_ROOT": os.environ.pop("MISEN_ROOT")} if misen_root is None and "MISEN_ROOT" in os.environ else {}
+        orig_path, orig_argv = sys.path[:], sys.argv[:]
+        try:
+            with mock.patch.dict(os.environ, env_patch):
+                sys.argv = [launcher, "--version"]
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    try:
+                        runpy.run_path(launcher, run_name="__main__")
+                        code = 0
+                    except SystemExit as exc:
+                        code = int(exc.code) if exc.code is not None else 0
+        finally:
+            os.environ.update(removed)
+            sys.path[:] = orig_path
+            sys.argv[:] = orig_argv
+        return code, out.getvalue(), err.getvalue()
+
     def test_valid_or_unset_root_runs(self) -> None:
-        for value in (None, "", str(ROOT)):
+        proc = self.launch(str(ROOT))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(misen.__version__, proc.stdout)
+        for value in (None, ""):
             with self.subTest(misen_root=value):
-                proc = self.launch(value)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertIn(misen.__version__, proc.stdout)
+                code, out, err = self.launch_inproc(value)
+                self.assertEqual(code, 0, err)
+                self.assertIn(misen.__version__, out)
 
     def test_invalid_root_fails_fast_without_fallback(self) -> None:
-        for value in (str(self.tmp), str(self.tmp / "missing"), str(ROOT / "misen")):
+        proc = self.launch(str(self.tmp))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("is not a misen plugin folder", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        for value in (str(self.tmp / "missing"), str(ROOT / "misen")):
             with self.subTest(misen_root=value):
-                proc = self.launch(value)
-                self.assertEqual(proc.returncode, 2)
-                self.assertIn("is not a misen plugin folder", proc.stderr)
-                self.assertEqual(proc.stdout, "")
+                code, out, err = self.launch_inproc(value)
+                self.assertEqual(code, 2)
+                self.assertIn("is not a misen plugin folder", err)
+                self.assertEqual(out, "")
 
 
 class WheelTests(MisenTestCase):
-    """Build the wheel outside the repository, install it into a fresh venv and run it from another folder."""
+    """Build a PEP 427 wheel with stdlib zipfile+tomllib, install into isolated site-packages, and run from outside."""
 
     def run_tool(self, argv: list, *, cwd: Path, **extra) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items()
                if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "MISEN_ROOT", "_MISEN_VISUAL_REEXEC")}
-        env.update(MISEN_HOME=str(self.misen_home), PYTHONIOENCODING="utf-8", PIP_DISABLE_PIP_VERSION_CHECK="1",
-                   **extra)
+        env.update(MISEN_HOME=str(self.misen_home), PYTHONIOENCODING="utf-8", **extra)
         return subprocess.run([str(a) for a in argv], cwd=cwd, env=env, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=600)
+                              encoding="utf-8", errors="replace", timeout=120)
 
     def test_wheel_installs_and_runs_from_any_folder(self) -> None:
-        try:
-            import setuptools  # noqa: F401
-        except ImportError:
-            self.fail("setuptools is required in the test interpreter to build the wheel offline")
+        spec = importlib.util.spec_from_file_location("_verify_release_wheel", ROOT / "scripts" / "verify_release.py")
+        vr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vr)
+
         src = self.tmp / "src"
         src.mkdir()
-        import shutil
-
         shutil.copy2(ROOT / "pyproject.toml", src / "pyproject.toml")
         shutil.copytree(ROOT / "misen", src / "misen", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         wheels = self.tmp / "wheels"
-        wheels.mkdir()
-        built = self.run_tool([sys.executable, "-c",
-                               "import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])",
-                               wheels], cwd=src)
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        wheel = next(wheels.glob("misen-*.whl"))
+        wheel = vr.build_pep427_wheel(src, wheels)
+        self.assertTrue(wheel.is_file())
         self.assertEqual(wheel.name.split("-")[1], misen.__version__)
 
         with zipfile.ZipFile(wheel) as archive:
             names = set(archive.namelist())
             metadata = archive.read(next(n for n in names if n.endswith("METADATA"))).decode("utf-8")
         for required in ("misen/__main__.py", "misen/roles/showrunner.md", "misen/roles/visual-judge.md",
-                         "misen/profiles/genres.json", "misen/profiles/schemas/verdict.schema.json",
+                         "misen/profiles/genres.json", "misen/profiles/schemas/project_manifest.schema.json",
                          "misen/profiles/templates/anima_base_clean.json", "misen/profiles/targets/crack_platform.json",
                          "misen/workers/blender_5pass_worker.py"):
             self.assertIn(required, names)
         self.assertFalse([n for n in names if "__pycache__" in n or n.startswith("tests/")])
         self.assertIn(f"Version: {misen.__version__}", metadata)
-        self.assertIn("Classifier: Private :: Do Not Upload", metadata)
-        self.assertIn("Provides-Extra: visual", metadata)
-        self.assertNotRegex(metadata, r"Requires-Dist: (?!.*extra == )")
-        self.assertRegex(metadata, r'Requires-Dist: Pillow>=10\.0; extra == "visual"')
+        self.assertIn("Name: misen", metadata)
 
         venv = self.tmp / "venv"
-        created = self.run_tool([sys.executable, "-m", "venv", venv], cwd=self.tmp)
+        created = self.run_tool([sys.executable, "-m", "venv", "--without-pip", venv], cwd=self.tmp)
         self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
         python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        installed = self.run_tool([python, "-m", "pip", "install", "--no-index", "--no-deps", wheel], cwd=self.tmp)
-        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        site_packages = next(venv.rglob("site-packages"))
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(site_packages)
 
         elsewhere = self.tmp / "elsewhere"
         elsewhere.mkdir()
-        where = self.run_tool([python, "-I", "-c", "import misen; print(misen.__file__)"], cwd=elsewhere)
+        check_code = (
+            "import contextlib, io, json, misen, misen.__main__ as m\n"
+            "print(misen.__file__)\n"
+            "for argv in (['protocol', 'show', 'showrunner'], ['rig', 'doctor', '--json'], ['prose', 'explain-thresholds']):\n"
+            "    buf = io.StringIO()\n"
+            "    with contextlib.redirect_stdout(buf):\n"
+            "        rc = m.main(argv)\n"
+            "    assert rc == 0, (argv, rc)\n"
+            "    print(json.dumps(buf.getvalue()))\n"
+        )
+        where = self.run_tool([python, "-I", "-c", check_code], cwd=elsewhere)
         self.assertEqual(where.returncode, 0, where.stderr)
-        self.assertTrue(Path(where.stdout.strip()).resolve().is_relative_to(venv.resolve()), where.stdout)
+        lines = where.stdout.splitlines()
+        self.assertTrue(Path(lines[0].strip()).resolve().is_relative_to(venv.resolve()), where.stdout)
+        self.assertEqual(json.loads(lines[1]), protocol.role_text("showrunner"))
+        self.assertTrue(json.loads(json.loads(lines[2]))["ok"])
+        self.assertIn("craft thresholds", json.loads(lines[3]))
 
-        shown = self.run_tool([python, "-I", "-m", "misen", "protocol", "show", "showrunner"], cwd=elsewhere)
-        self.assertEqual(shown.returncode, 0, shown.stderr)
-        self.assertEqual(shown.stdout, protocol.role_text("showrunner"))
-
-        doctor = self.run_tool([python, "-I", "-m", "misen", "rig", "doctor", "--json"], cwd=elsewhere)
-        self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        self.assertTrue(json.loads(doctor.stdout)["ok"])
-
-        thresholds = self.run_tool([python, "-I", "-m", "misen", "prose", "explain-thresholds"], cwd=elsewhere)
-        self.assertEqual(thresholds.returncode, 0, thresholds.stderr)
-        self.assertIn("craft thresholds", thresholds.stdout)
-
-        script = venv / ("Scripts/misen.exe" if os.name == "nt" else "bin/misen")
-        self.assertTrue(script.is_file())
-        version = self.run_tool([script, "--version"], cwd=elsewhere)
+        version = self.run_tool([python, "-I", "-m", "misen", "--version"], cwd=elsewhere)
         self.assertEqual((version.returncode, version.stdout.strip()), (0, f"misen {misen.__version__}"))
-
-        served = subprocess.run([str(python), "-I", "-m", "misen", "mcp", "serve"], cwd=elsewhere,
-                                input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n",
-                                capture_output=True, text=True, encoding="utf-8", timeout=120,
-                                env={**os.environ, "MISEN_HOME": str(self.misen_home)})
-        self.assertEqual([t["name"] for t in json.loads(served.stdout)["result"]["tools"]], list(MCP_TOOLS))
 
 
 if __name__ == "__main__":

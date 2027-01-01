@@ -1,6 +1,6 @@
 {
   "name": "misen",
-  "description": "Mise-en-scene studio: contract-gated prose and scene art production.",
+  "description": "Mise-en-scene studio: Korean prose craft, interactive story-chat compilation, and scene art production.",
   "owner": {
     "name": "misen contributors"
   },
@@ -8,7 +8,7 @@
     {
       "name": "misen",
       "source": "./",
-      "description": "Mise-en-scene studio: contract-gated prose and scene art production with a read-only critic and judge, a hash-chained ledger and a release signature."
+      "description": "Mise-en-scene studio: Korean prose craft, interactive story-chat compilation, canon vault, and scene art production."
     }
   ]
 }

@@ -30,11 +30,6 @@ VALID_NARRATIVE_STRUCTURES = frozenset({
     "three_act",
     "freytag",
 })
-VALID_COMMERCIAL_ARCHETYPES = frozenset({
-    "target_desire",
-    "dopamine_snack",
-    "snack_entry_target_core",
-})
 
 SETTING_SECTION_KEYS: dict[str, str] = {
     "addressrules": "address_rules",
@@ -366,11 +361,6 @@ def parse_rules(text: str) -> dict[str, Any]:
             f"지원하지 않는 narrative_structure: {narrative_structure!r} "
             f"(허용: {', '.join(sorted(VALID_NARRATIVE_STRUCTURES))})."
         )
-    if commercial_archetype is not None and commercial_archetype not in VALID_COMMERCIAL_ARCHETYPES:
-        errors.append(
-            f"지원하지 않는 commercial_archetype: {commercial_archetype!r} "
-            f"(허용: {', '.join(sorted(VALID_COMMERCIAL_ARCHETYPES))})."
-        )
     return {
         "ok": not errors,
         "errors": errors,
@@ -537,7 +527,7 @@ def parse_direct_work_dir(work_dir: str | Path, crack_package: dict[str, Any] | 
 
 def compile_direct(work_dir: str | Path, crack_package: dict[str, Any] | None = None, *,
                    profile: dict[str, Any] | None = None, thresholds: dict[str, Any] | None = None,
-                   strict: bool = False, compat_v5: bool = False) -> tuple[dict[str, Any], dict[str, Any] | None]:
+                   strict: bool = False) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Parse a ``crack_direct`` directory and reuse ``crack.export_work_spec`` (no second compiler)."""
     profile = profile or crackmod.load_platform_profile()
     parsed = parse_direct_work_dir(work_dir, crack_package)
@@ -562,7 +552,6 @@ def compile_direct(work_dir: str | Path, crack_package: dict[str, Any] | None = 
         thresholds=thresholds,
         label=Path(work_dir).name,
         strict=strict,
-        compat_v5=compat_v5,
     )
     combined = {
         **report,

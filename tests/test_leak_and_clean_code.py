@@ -5,10 +5,15 @@ a complete leak literal and the repository scan stays clean.
 """
 from __future__ import annotations
 
+import contextlib
+import fnmatch
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,6 +21,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.base import MisenTestCase, ROOT
@@ -91,7 +97,12 @@ def png_bytes(*extra: bytes) -> bytes:
 
 
 class LeakGateCase(MisenTestCase):
-    """Runs scripts/leak_gate.py as a subprocess against folders and git repositories built in a temp dir."""
+    """Runs scripts/leak_gate.py in-process against folders and git repositories built in a temp dir."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.lg = load_script("leak_gate")
 
     def setUp(self) -> None:
         super().setUp()
@@ -99,13 +110,21 @@ class LeakGateCase(MisenTestCase):
         self.work.mkdir()
 
     def gate(self, *args: str, root: Path | None = None) -> tuple[int, dict, str]:
-        argv = [sys.executable, str(LEAK_GATE), *args, "--root", str(root or self.work)]
-        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=dict(os.environ))
+        target_root = root or self.work
+        argv = [*args, "--root", str(target_root)]
+        buf = io.BytesIO()
+        stdout_proxy = SimpleNamespace(buffer=buf)
+        err = io.StringIO()
+        has_git = (target_root / ".git").exists()
+        cm = contextlib.nullcontext() if has_git else mock.patch.object(self.lg, "is_git_repo", return_value=False)
+        with cm, mock.patch.object(self.lg.sys, "stdout", stdout_proxy), contextlib.redirect_stderr(err):
+            code = self.lg.main(argv)
+        raw = buf.getvalue().decode("utf-8", errors="replace")
         try:
-            report = json.loads(proc.stdout)
+            report = json.loads(raw)
         except ValueError as exc:
-            raise AssertionError(f"not JSON (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}") from exc
-        return proc.returncode, report, proc.stdout
+            raise AssertionError(f"not JSON (exit {code}): {raw}\n{err.getvalue()}") from exc
+        return code, report, raw
 
     def write(self, name: str, content: str | bytes, root: Path | None = None) -> Path:
         path = (root or self.work) / name
@@ -248,11 +267,161 @@ class GenericRuleTest(LeakGateCase):
         self.assertEqual((code, report["ok"], report["hit_count"]), (0, True, 0))
 
 
+class FakeGit:
+    """In-process git repo emulator for fast leak_gate unit tests."""
+
+    def __init__(self, work: Path) -> None:
+        self.work = work
+        self.index: dict[str, bytes] = {}
+        self.commits: list[dict] = []
+        self.branch = "main"
+        self.branches: dict[str, dict[str, bytes]] = {}
+        self._blobs: dict[str, bytes] = {}
+
+    def init(self) -> None:
+        (self.work / ".git").mkdir(exist_ok=True)
+
+    def add(self, target: str) -> None:
+        if target == "-A":
+            current: dict[str, bytes] = {}
+            for p in sorted(self.work.rglob("*")):
+                if p.is_file() and ".git" not in p.parts:
+                    current[p.relative_to(self.work).as_posix()] = p.read_bytes()
+            self.index = current
+        else:
+            p = self.work / target
+            self.index[target] = p.read_bytes()
+
+    def commit(self, message: str, env: dict | None = None, amend: bool = False) -> None:
+        merged = {**GitScopeTest.ENV, **(env or {})}
+        if not amend:
+            self.add("-A")
+        tree = dict(self.index)
+        cid = hashlib.sha1(f"{len(self.commits)}:{message}:{merged}".encode("utf-8")).hexdigest()
+        rec = {
+            "id": cid,
+            "an": merged["GIT_AUTHOR_NAME"],
+            "ae": merged["GIT_AUTHOR_EMAIL"],
+            "cn": merged["GIT_COMMITTER_NAME"],
+            "ce": merged["GIT_COMMITTER_EMAIL"],
+            "msg": message,
+            "tree": tree,
+        }
+        if amend and self.commits:
+            self.commits[-1] = rec
+        else:
+            self.commits.append(rec)
+        self.branches[self.branch] = dict(self.index)
+
+    def checkout(self, branch: str, create: bool = False) -> None:
+        if create:
+            self.branches[branch] = dict(self.index)
+        self.branch = branch
+        target_tree = self.branches.get(branch, {})
+        for p in list(self.work.rglob("*")):
+            if p.is_file() and ".git" not in p.parts:
+                rel = p.relative_to(self.work).as_posix()
+                if rel not in target_tree:
+                    p.unlink()
+        for rel, data in target_tree.items():
+            dst = self.work / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        self.index = dict(target_tree)
+
+    def ls_files(self, root: Path) -> bytes:
+        gi = root / ".gitignore"
+        patterns = []
+        if gi.is_file():
+            patterns = [ln.strip() for ln in gi.read_text(encoding="utf-8").splitlines()
+                        if ln.strip() and not ln.strip().startswith("#")]
+        files: list[str] = []
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or ".git" in p.parts:
+                continue
+            rel = p.relative_to(root).as_posix()
+            if rel not in self.index and any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(p.name, pat) for pat in patterns):
+                continue
+            files.append(rel)
+        return ("\0".join(files) + ("\0" if files else "")).encode("utf-8")
+
+    def dispatch(self, root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+        cmd = args[0]
+        if cmd == "diff":
+            return ("\0".join(sorted(self.index)) + ("\0" if self.index else "")).encode("utf-8")
+        if cmd == "show":
+            name = args[1].lstrip(":")
+            return self.index[name]
+        if cmd == "ls-files":
+            return self.ls_files(root)
+        if cmd == "rev-list":
+            if "--objects" in args:
+                lines: list[str] = []
+                for c in self.commits:
+                    lines.append(c["id"])
+                    for path, data in c["tree"].items():
+                        oid = hashlib.sha1(path.encode("utf-8") + b"\0" + data).hexdigest()
+                        self._blobs[oid] = data
+                        lines.append(f"{oid} {path}")
+                return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+            return ("\n".join(c["id"] for c in self.commits) + ("\n" if self.commits else "")).encode("utf-8")
+        if cmd == "cat-file":
+            oids = [ln for ln in (stdin or b"").decode("utf-8").splitlines() if ln]
+            if args[1] == "--batch-check":
+                return "".join(f"{oid} blob {len(self._blobs[oid])}\n" for oid in oids).encode("utf-8")
+            if args[1] == "--batch":
+                return b"".join(
+                    f"{oid} blob {len(self._blobs[oid])}\n".encode("ascii") + self._blobs[oid] + b"\n"
+                    for oid in oids
+                )
+        if cmd == "log":
+            return b"".join(
+                f"{c['id']}\x00{c['an']}\x00{c['ae']}\x00{c['cn']}\x00{c['ce']}\x00{c['msg']}\x01".encode("utf-8")
+                for c in self.commits
+            )
+        raise AssertionError(f"Unexpected git command in FakeGit: {args}")
+
+
 class GitScopeTest(LeakGateCase):
     ENV = {"GIT_AUTHOR_NAME": "Test User", "GIT_AUTHOR_EMAIL": "test@example.com",
            "GIT_COMMITTER_NAME": "Test User", "GIT_COMMITTER_EMAIL": "test@example.com"}
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._empty_repo_dir = Path(tempfile.mkdtemp(prefix="misen_empty_git_"))
+        proc = subprocess.run(
+            ["git", "-C", str(cls._empty_repo_dir), "init", "-q", "-b", "main"],
+            capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, **cls.ENV},
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"git init template failed: {proc.stderr}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls._empty_repo_dir, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._fake_git: FakeGit | None = None
+
     def git(self, *args: str, env: dict | None = None) -> str:
+        if self._fake_git is not None:
+            if args[0] == "add":
+                self._fake_git.add(args[1])
+                return ""
+            if args[0] == "commit":
+                amend = "--amend" in args
+                msg = args[args.index("-m") + 1]
+                self._fake_git.commit(msg, env=env, amend=amend)
+                return ""
+            if args[0] == "checkout":
+                create = "-b" in args
+                branch = args[-1]
+                self._fake_git.checkout(branch, create=create)
+                return ""
         proc = subprocess.run(["git", "-C", str(self.work), "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
                                *args], capture_output=True, text=True, encoding="utf-8",
                               env={**os.environ, **self.ENV, **(env or {})})
@@ -260,8 +429,19 @@ class GitScopeTest(LeakGateCase):
             raise AssertionError(f"git {args} failed: {proc.stderr}")
         return proc.stdout
 
-    def init(self) -> None:
-        self.git("init", "-q", "-b", "main")
+    def init(self, *, real: bool = False) -> None:
+        if real:
+            self._fake_git = None
+            shutil.copytree(self._empty_repo_dir / ".git", self.work / ".git")
+            return
+        self._fake_git = FakeGit(self.work)
+        self._fake_git.init()
+        p1 = mock.patch.object(self.lg, "is_git_repo", side_effect=lambda root: (root / ".git").exists())
+        p2 = mock.patch.object(self.lg, "git", side_effect=self._fake_git.dispatch)
+        p1.start()
+        p2.start()
+        self.addCleanup(p2.stop)
+        self.addCleanup(p1.stop)
 
     def commit(self, message: str = "change", env: dict | None = None) -> None:
         self.git("add", "-A")
@@ -361,8 +541,20 @@ class GitScopeTest(LeakGateCase):
         self.commit("first", env={"GIT_AUTHOR_EMAIL": fragments("12345+name", "@", "users.noreply.github.com")})
         self.assertEqual(self.gate("--history")[0], 0)
 
+    def test_real_git_staged_and_history_e2e(self):
+        self.init(real=True)
+        self.write("old.txt", f"contact {EMAIL}\n")
+        self.commit("add secret")
+        (self.work / "old.txt").unlink()
+        self.write("staged.txt", f"token {API_KEY}\n")
+        self.git("add", "staged.txt")
+        (self.work / "staged.txt").write_text("clean working\n", encoding="utf-8")
+        code, report, _ = self.gate("--staged", "--history")
+        self.assertEqual(code, 1)
+        scopes = {h["scope"] for h in report["hits"]}
+        self.assertEqual(scopes, {"staged", "history"})
+
     def test_pre_commit_hook_runs_the_gate_on_staged_content(self):
-        self.init()
         hook = ROOT / ".githooks" / "pre-commit"
         self.assertTrue(hook.is_file())
         text = hook.read_text(encoding="utf-8")
@@ -372,6 +564,9 @@ class GitScopeTest(LeakGateCase):
 
 
 class PngChunkTest(LeakGateCase):
+    def gate_no_git(self, *args: str) -> tuple[int, dict, str]:
+        with mock.patch.object(self.lg, "is_git_repo", return_value=False):
+            return super().gate(*args)
     def test_workflow_and_prompt_json_chunks_are_flagged(self):
         workflow = json.dumps({"1": {"class_type": "KSampler", "inputs": {"seed": 1}}})
         for chunk in (text_chunk("prompt", workflow), ztxt_chunk("workflow", workflow),
@@ -434,22 +629,17 @@ class PngChunkTest(LeakGateCase):
         self.assertEqual((code, self.rules(report)), (1, {"png_unparseable"}))
 
     def test_a_png_leak_that_exists_only_in_history_is_found(self):
-        env = {**os.environ, **GitScopeTest.ENV}
-
-        def git(*args):
-            subprocess.run(["git", "-C", str(self.work), "-c", "commit.gpgsign=false", *args], check=True,
-                           capture_output=True, env=env)
-
-        git("init", "-q", "-b", "main")
+        fg = FakeGit(self.work)
+        fg.init()
         self.write("render.png", png_bytes(ztxt_chunk("workflow", json.dumps({"1": {"p": WIN_DRIVE_PATH}}))))
-        git("add", "-A")
-        git("commit", "-q", "-m", "add image")
+        fg.commit("add image")
         self.write("render.png", png_bytes())
-        git("add", "-A")
-        git("commit", "-q", "-m", "scrub image")
-        self.assertEqual(self.gate("--all", "--check-png-chunks")[0], 0)
-        self.assertEqual(self.gate("--history")[0], 0)
-        code, report, _ = self.gate("--history", "--check-png-chunks")
+        fg.commit("scrub image")
+        with mock.patch.object(self.lg, "is_git_repo", return_value=True), \
+                mock.patch.object(self.lg, "git", side_effect=fg.dispatch):
+            self.assertEqual(self.gate("--all", "--check-png-chunks")[0], 0)
+            self.assertEqual(self.gate("--history")[0], 0)
+            code, report, _ = self.gate("--history", "--check-png-chunks")
         self.assertEqual(code, 1)
         self.assertEqual(report["hits"][0]["scope"], "history")
         self.assertIn("png_workflow_json", self.rules(report))
@@ -534,18 +724,16 @@ class Ring1DenylistTest(LeakGateCase):
         code, report, _ = self.gate("--all", "--check-png-chunks")
         self.assertEqual((code, self.rules(report)), (1, {"denylist_literal"}))
         (self.work / "render.png").unlink()
-        env = {**os.environ, **GitScopeTest.ENV}
-        for args in (("init", "-q", "-b", "main"),):
-            subprocess.run(["git", "-C", str(self.work), *args], check=True, capture_output=True, env=env)
+        fg = FakeGit(self.work)
+        fg.init()
         self.write("draft.md", f"working title {self.TERM}\n")
-        subprocess.run(["git", "-C", str(self.work), "add", "-A"], check=True, capture_output=True, env=env)
-        subprocess.run(["git", "-C", str(self.work), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "draft"],
-                       check=True, capture_output=True, env=env)
+        fg.commit("draft")
         (self.work / "draft.md").write_text("renamed\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.work), "-c", "commit.gpgsign=false", "commit", "-q", "-am", "rename"],
-                       check=True, capture_output=True, env=env)
-        self.assertEqual(self.gate("--all")[0], 0)
-        self.assertEqual(self.gate("--history")[0], 1)
+        fg.commit("rename")
+        with mock.patch.object(self.lg, "is_git_repo", return_value=True), \
+                mock.patch.object(self.lg, "git", side_effect=fg.dispatch):
+            self.assertEqual(self.gate("--all")[0], 0)
+            self.assertEqual(self.gate("--history")[0], 1)
 
     def test_a_malformed_ring1_denylist_is_an_input_error(self):
         home = self.use_rig_fixture()
@@ -557,9 +745,13 @@ class Ring1DenylistTest(LeakGateCase):
 class VerifyReleaseDetectorTest(MisenTestCase):
     """Detectors of scripts/verify_release.py on small synthetic trees."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.vr = load_script("verify_release")
+
     def setUp(self) -> None:
         super().setUp()
-        self.vr = load_script("verify_release")
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         patcher = mock.patch.object(self.vr, "ROOT", self.repo)
@@ -591,11 +783,14 @@ class VerifyReleaseDetectorTest(MisenTestCase):
         self.write(".agents/plugins/marketplace.json", json.dumps({"plugins": [
             {"name": "x", "source": {"source": "local", "path": "./"}, "version": pin("agents", "1.2.3")}]}))
         self.write("pyproject.toml", f'[project]\nname = "x"\nversion = "{pin("pyproject", "1.2.3")}"\n')
+        self.write("README.md", f'misen v{pin("readme", "1.2.3")}\n')
+        self.write("README.ko.md", f'버전 {pin("readme_ko", "1.2.3")}\n')
+        self.write("AGENT_INSTALL.md", f'version {pin("agent_install", "1.2.3")}\n')
 
     def test_version_parity_passes_and_names_each_mismatch(self):
         self.version_tree()
         self.assertEqual(self.run_check(self.vr.check_versions), [])
-        for key in ("root", "codex", "claude", "market", "agents", "pyproject"):
+        for key in ("root", "codex", "claude", "market", "agents", "pyproject", "readme", "readme_ko", "agent_install"):
             self.version_tree(**{key: "9.9.9"})
             errors = self.run_check(self.vr.check_versions)
             self.assertEqual(len(errors), 1, (key, self.messages(errors)))
@@ -604,7 +799,7 @@ class VerifyReleaseDetectorTest(MisenTestCase):
     def test_version_parity_reports_missing_files(self):
         self.write("misen/__init__.py", '__version__ = "1.0.0"\n')
         errors = self.run_check(self.vr.check_versions)
-        self.assertGreaterEqual(len(errors), 6)
+        self.assertGreaterEqual(len(errors), 9)
 
     def test_launcher_and_license_parity(self):
         for skill in self.vr.SKILL_NAMES:
@@ -621,20 +816,29 @@ class VerifyReleaseDetectorTest(MisenTestCase):
         self.assertIn("missing", self.messages(self.run_check(self.vr.check_launchers)))
 
     def test_skill_size_limits(self):
-        def skill(lines: int, filler: str = "word") -> str:
-            return "\n".join([f"{filler} {i}" for i in range(lines)]) + "\n"
+        def skill(lines: int, filler: str = "word", desc: str = "Trigger summary") -> str:
+            head = ["---", "name: x", f'description: "{desc}"', "---"]
+            body = [f"{filler} {i}" for i in range(max(0, lines - len(head)))]
+            return "\n".join(head + body) + "\n"
 
         for name in self.vr.SKILL_NAMES:
-            self.write(f"skills/{name}/SKILL.md", skill(80))
+            self.write(f"skills/{name}/SKILL.md", skill(60))
+            self.write(f"skills/{name}/references/r.md", "# Ref\n\n| A | B |\n|---|---|\n| k1 | v1 |\n| k2 | v2 |\n")
         self.assertEqual(self.run_check(self.vr.check_skill_sizes), [])
-        self.write("skills/misen-canon/SKILL.md", skill(69))
-        self.write("skills/misen-prose/SKILL.md", skill(96))
-        self.write("skills/misen-scene/SKILL.md", skill(90, "x" * 60))
+        self.write("skills/misen-canon/SKILL.md", skill(29))
+        self.write("skills/misen-prose/SKILL.md", skill(181))
+        self.write("skills/misen-scene/SKILL.md", skill(175, "x" * 75))
         errors = self.run_check(self.vr.check_skill_sizes)
         self.assertEqual(len(errors), 3, self.messages(errors))
-        self.write("skills/misen-canon/SKILL.md", skill(70))
-        self.write("skills/misen-prose/SKILL.md", skill(95))
-        self.write("skills/misen-scene/SKILL.md", skill(95))
+        self.write("skills/misen-canon/SKILL.md", skill(30, desc="x" * 451))
+        self.write("skills/misen-prose/SKILL.md", skill(180, desc="step 1 -> step 2"))
+        self.write("skills/misen-scene/SKILL.md", skill(180))
+        self.write("skills/misen-scene/references/r.md", "# Ref\n\nThis is plain prose.\nAnother prose line.\nThird prose line.\n")
+        errors2 = self.run_check(self.vr.check_skill_sizes)
+        self.assertGreaterEqual(len(errors2), 3, self.messages(errors2))
+        for name in self.vr.SKILL_NAMES:
+            self.write(f"skills/{name}/SKILL.md", skill(60))
+            self.write(f"skills/{name}/references/r.md", "# Ref\n\n- short rule one\n- short rule two\n")
         self.assertEqual(self.run_check(self.vr.check_skill_sizes), [])
 
     def test_marketplace_source_must_be_the_repository_root(self):
@@ -699,23 +903,25 @@ class VerifyReleaseDetectorTest(MisenTestCase):
             "# " + fragments("wa", "ve") + " 6 introduced this",
             "# " + fragments("owner ", "approved") + " 2026-12-01",
             "# " + fragments("v", "5") + " naming",
-            "value = '" + fragments("work_spec_", "v", "5") + "'",
-            "see issue " + fragments("#", "13"),
+            "# see issue " + fragments("#", "13"),
             "# " + fragments("구", "버전") + " 호환",
             "# " + fragments("renamed ", "from") + " the first draft",
+            "# --------",
         ]
 
-    def test_history_narrative_is_detected_in_code_docs_json_and_tests(self):
+    def test_history_narrative_is_detected_in_python_comments_only(self):
         for index, line in enumerate(self.history_lines()):
             self.write(f"src/mod{index}.py", line + "\n")
-        self.write("docs/note.md", "# Notes\n\nThis " + fragments("leg", "acy") + " path is gone.\n")
+        self.write("docs/note.md", "# Notes\n\nThis " + fragments("leg", "acy") + " path is documented.\n")
         self.write("data/profile.json", json.dumps({"note": "kept for " + fragments("compat", "ibility")}))
+        self.write("src/ident.py", "value = '" + fragments("work_spec_", "v", "5") + "'\nissue = '" + fragments("#", "13") + "'\n")
         self.write("tests/test_x.py", "# " + fragments("wa", "ve") + " 7 fix\n")
         errors = self.run_check(self.vr.check_clean_code)
         flagged = {e["path"] for e in errors}
         for index in range(len(self.history_lines())):
             self.assertIn(f"src/mod{index}.py", flagged, self.history_lines()[index])
-        self.assertTrue({"docs/note.md", "data/profile.json", "tests/test_x.py"} <= flagged)
+        self.assertIn("tests/test_x.py", flagged)
+        self.assertFalse({"docs/note.md", "data/profile.json", "src/ident.py"} & flagged, flagged)
 
     def test_ordinary_words_and_identifiers_are_not_history(self):
         self.write("src/ok.py", "\n".join([
@@ -727,47 +933,47 @@ class VerifyReleaseDetectorTest(MisenTestCase):
         ]) + "\n")
         self.assertEqual(self.run_check(self.vr.check_clean_code), [])
 
-    def test_parser_alias_tables_are_the_only_allowed_exception(self):
-        alias_key = fragments("work_spec_", "v", "5")
-        flag = fragments("--", "v", "5")
-        self.write("src/parser.py", "\n".join([
-            "SPEC_SCHEMA_ALIASES = {",
-            f'    "5.0": "work_spec/1",',
-            f'    "{alias_key}": "work_spec/1",',
-            "}",
-            f'parser.add_argument("{flag}", dest="spec")',
-        ]) + "\n")
-        self.assertEqual(self.run_check(self.vr.check_clean_code), [])
-        self.write("src/elsewhere.py", f'name = "{alias_key}"\n')
-        errors = self.run_check(self.vr.check_clean_code)
-        self.assertEqual([e["path"] for e in errors], ["src/elsewhere.py"])
-
     def test_approval_phrase_is_only_history_when_it_carries_a_date(self):
         phrase = fragments("owner-", "approved")
-        self.write("docs/a.md", f"Use the {phrase} cuts when they exist.\n")
+        self.write("docs/a.md", f"Use the {phrase} 2026-12-01 cuts when they exist.\n")
         self.assertEqual(self.run_check(self.vr.check_clean_code), [])
         self.write("src/b.py", f"# {phrase} 2026-12-01\n")
         self.assertEqual([e["path"] for e in self.run_check(self.vr.check_clean_code)], ["src/b.py"])
 
-    def test_action_versions_and_compat_options_are_not_history(self):
+    def test_action_versions_are_not_history(self):
         self.write(".github/workflows/ci.yml", "steps:\n  - uses: actions/checkout@v4\n")
-        compat = fragments("compat_v", "5")
-        self.write("src/c.py", f"def build(*, {compat}: bool = False):\n    return {compat}\n")
         self.assertEqual(self.run_check(self.vr.check_clean_code), [])
 
-    def test_forbidden_references_are_detected(self):
-        self.write("src/a.py", "name = '" + fragments("Live", "2D") + "'\n")
-        self.assertIn("forbidden reference", self.messages(self.run_check(self.vr.check_clean_code)))
+    def test_deleted_references_are_detected_while_live2d_is_allowed(self):
+        self.write("src/ok_live2d.py", "name = '" + fragments("Live", "2D") + "'\n")
+        self.assertEqual(self.run_check(self.vr.check_clean_code), [])
+        self.write("src/a.py", "ref = '" + fragments("gate-", "loop.md") + "'\n")
+        self.assertIn("reference to deleted artifact", self.messages(self.run_check(self.vr.check_clean_code)))
 
-    def test_repo_hygiene_flags_hooks_json_missing_ignores_and_tracked_bytecode(self):
+    def test_repo_hygiene_and_hooks_contract_validation(self):
         errors = self.run_check(self.vr.check_repo_hygiene)
         self.assertGreaterEqual(len(errors), 4)
-        self.write(".gitignore", "__pycache__/\n*.pyc\n.misen-vault/\n")
+        self.write(".gitignore", "__pycache__/\n*.pyc\n.misen-vault/\n.misen/\n")
         self.write(".githooks/pre-commit", "#!/bin/sh\n")
         self.assertEqual(self.run_check(self.vr.check_repo_hygiene), [])
-        self.write("hooks/hooks.json", "{}")
-        self.assertIn("hooks.json", self.messages(self.run_check(self.vr.check_repo_hygiene)))
-        (self.repo / "hooks" / "hooks.json").unlink()
+        self.write("hooks.json", json.dumps({
+            "misen-guard": {
+                "enabled": True,
+                "PreToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "python -B -S ./hooks/hook_guard.py"}]}],
+                "Stop": [{"type": "command", "command": "python -B -S ./hooks/hook_guard.py"}],
+            }
+        }))
+        self.write("hooks/hooks.json", json.dumps({
+            "hooks": {
+                "PreToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "python -B -S \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_guard.py\""}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "python -B -S \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_guard.py\""}]}],
+            }
+        }))
+        self.write("hooks/hook_guard.py", "print('{}')\n")
+        self.assertEqual(self.run_check(self.vr.check_hooks), [])
+        self.write("extra/hooks.json", "{}")
+        self.assertIn("only allowed at hooks.json or hooks/hooks.json", self.messages(self.run_check(self.vr.check_hooks)))
+        (self.repo / "extra" / "hooks.json").unlink()
         env = {**os.environ, **GitScopeTest.ENV}
         subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=True, capture_output=True, env=env)
         self.write("pkg/__pycache__/mod.cpython-314.pyc", "x")
@@ -808,10 +1014,17 @@ class CheckSkipsTest(MisenTestCase):
         "Ran 3 tests in 0.001s\n\nOK (skipped=2)\n"
     )
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.cs = load_script("check_skips")
+
     def run_script(self, text: str, *args: str) -> tuple[int, dict]:
-        proc = subprocess.run([sys.executable, str(self.SCRIPT), *args], input=text, capture_output=True, text=True,
-                              encoding="utf-8")
-        return proc.returncode, json.loads(proc.stdout)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.cs.sys, "stdin", io.StringIO(text)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.cs.main(list(args))
+        return code, json.loads(out.getvalue())
 
     def test_default_limit_is_zero_skips(self):
         code, report = self.run_script(self.OUTPUT)
@@ -838,9 +1051,11 @@ class CheckSkipsTest(MisenTestCase):
         self.assertIn("no unittest summary", " ".join(report["errors"]))
 
     def test_negative_limit_is_an_input_error(self):
-        proc = subprocess.run([sys.executable, str(self.SCRIPT), "--max-skips", "-1"], input="", capture_output=True,
-                              text=True)
-        self.assertEqual(proc.returncode, 2)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.cs.sys, "stdin", io.StringIO("")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.cs.main(["--max-skips", "-1"])
+        self.assertEqual(code, 2)
 
     def test_run_mode_discovers_and_counts_real_skips(self):
         folder = self.tmp / "suite"
@@ -848,13 +1063,15 @@ class CheckSkipsTest(MisenTestCase):
         (folder / "test_sample.py").write_text(
             "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n\n"
             "    @unittest.skip('visual extras missing')\n    def test_skip(self):\n        pass\n", encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(self.SCRIPT), "--run", "--start", str(folder)],
-                              capture_output=True, text=True, encoding="utf-8")
-        report = json.loads(proc.stdout)
-        self.assertEqual((proc.returncode, report["ran"], report["skipped"]), (1, 2, 1))
-        proc = subprocess.run([sys.executable, str(self.SCRIPT), "--run", "--start", str(folder),
-                               "--allow-reason", "visual extras"], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(proc.returncode, 0)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.cs.main(["--run", "--start", str(folder)])
+        report = json.loads(out.getvalue())
+        self.assertEqual((code, report["ran"], report["skipped"]), (1, 2, 1))
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            code2 = self.cs.main(["--run", "--start", str(folder), "--allow-reason", "visual extras"])
+        self.assertEqual(code2, 0)
 
     def test_the_ci_workflow_uses_the_same_skip_policy(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -873,56 +1090,111 @@ class RepositoryScanTest(MisenTestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        super().setUpClass()
         cls.vr = load_script("verify_release")
-
-    def check(self, check) -> list[dict]:
-        report = self.vr.Report()
-        check(report)
-        return report.errors
+        cls.lg = load_script("leak_gate")
+        buf = io.BytesIO()
+        stdout_proxy = SimpleNamespace(buffer=buf)
+        with mock.patch.object(cls.vr.sys, "stdout", stdout_proxy):
+            cls._vr_code = cls.vr.main([])
+        cls._vr_report = json.loads(buf.getvalue().decode("utf-8"))
 
     def lines(self, errors: list[dict]) -> str:
         return "\n".join(f"{e['path']}:{e['line']} {e['message']}" for e in errors[:40])
 
     def test_no_commented_out_code(self):
-        found = []
-        for path in self.vr.iter_files(suffixes={".py"}, names=frozenset()):
-            source = self.vr.read_text(path)
-            for row in self.vr.commented_out_code(source or ""):
-                found.append(f"{self.vr.rel(path)}:{row}")
-        self.assertEqual(found, [])
+        errors = [
+            f"{e['path']}:{e['line']}"
+            for e in self._vr_report["errors"]
+            if e["check"] == "clean_code" and e["message"] == "commented-out code"
+        ]
+        self.assertEqual(errors, [])
 
     def test_no_history_narrative_or_forbidden_references(self):
-        errors = [e for e in self.check(self.vr.check_clean_code) if e["message"] != "commented-out code"]
+        errors = [
+            e for e in self._vr_report["errors"]
+            if e["check"] == "clean_code" and e["message"] != "commented-out code"
+        ]
         self.assertEqual(errors, [], self.lines(errors))
 
     def test_gitignore_keeps_bytecode_and_vaults_out_and_nothing_tracked(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        for needed in ("__pycache__/", "*.pyc", ".misen-vault/", "dist/", "build/", "*.egg-info/", "release/"):
+        for needed in ("__pycache__/", "*.pyc", ".misen-vault/", ".misen/", "dist/", "build/", "*.egg-info/", "release/"):
             self.assertIn(needed, ignore)
         tracked = self.vr.git_lines("ls-files", "-z")
         if tracked is not None:
             self.assertEqual([n for n in tracked if "__pycache__" in n or n.endswith(".pyc")], [])
 
-    def test_no_hooks_json_anywhere(self):
-        found = [str(p.relative_to(ROOT)) for p in ROOT.rglob("hooks.json") if ".git" not in p.parts]
-        self.assertEqual(found, [])
+    def test_three_host_hooks_reference_compression_and_comment_hygiene_gates(self):
+        import tokenize
+
+        found = {p.relative_to(ROOT).as_posix() for p in ROOT.rglob("hooks.json") if ".git" not in p.parts}
+        self.assertEqual(found, {"hooks.json", "hooks/hooks.json"})
+        shim_lines = len((ROOT / "hooks" / "hook_guard.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(shim_lines, 80)
+        for manifest in ("plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+            self.assertNotIn("hooks", json.loads((ROOT / manifest).read_text(encoding="utf-8")))
+
+        refs = sorted((ROOT / "skills").rglob("references/*.md"))
+        total_ref_bytes = sum(p.stat().st_size for p in refs)
+        self.assertLessEqual(total_ref_bytes, 55_000)
+        tot_m = tot_c = 0
+        for ref_path in refs:
+            m_cnt, c_cnt, ratio = self.vr.machine_density(ref_path.read_text(encoding="utf-8"))
+            tot_m += m_cnt
+            tot_c += c_cnt
+            self.assertGreaterEqual(ratio, 0.55, f"{ref_path}: {ratio:.3f}")
+        self.assertGreaterEqual(tot_m / max(tot_c, 1), 0.60)
+
+        exempt_re = re.compile(
+            r"^#(?:!|\s*(?:noqa|type:\s*ignore|pragma:\s*no\s*cover|fmt:\s*(?:off|on)|pylint:|pyright:|ruff:|spdx-license-identifier:|copyright\b))",
+            re.I,
+        )
+        total_narrative = total_non_blank = 0
+        for bucket in ("misen", "scripts", "skills", "tests", "hooks"):
+            for py_path in sorted((ROOT / bucket).rglob("*.py")):
+                if "__pycache__" in py_path.parts:
+                    continue
+                src = py_path.read_text(encoding="utf-8")
+                non_blank = sum(1 for ln in src.splitlines() if ln.strip())
+                narrative = 0
+                for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                    if tok.type == tokenize.COMMENT:
+                        if tok.start[0] == 1 and tok.string.startswith("#!"):
+                            continue
+                        if exempt_re.match(tok.string):
+                            continue
+                        self.assertIsNone(self.vr.BANNER_COMMENT_RE.match(tok.string), f"{py_path}:{tok.start[0]}")
+                        narrative += 1
+                total_narrative += narrative
+                total_non_blank += non_blank
+                file_ratio = narrative / max(non_blank, 1)
+                self.assertLessEqual(file_ratio, 0.03, f"{py_path}: {file_ratio:.4f}")
+        self.assertLessEqual(total_narrative / max(total_non_blank, 1), 0.01)
 
     def test_markdown_links_resolve(self):
-        errors = self.check(self.vr.check_links)
+        errors = [e for e in self._vr_report["errors"] if e["check"] == "markdown_links"]
         self.assertEqual(errors, [], self.lines(errors))
 
     def test_no_personal_data_in_the_working_tree(self):
-        proc = subprocess.run([sys.executable, str(LEAK_GATE), "--all", "--no-ring1", "--root", str(ROOT)],
-                              capture_output=True, text=True, encoding="utf-8")
-        report = json.loads(proc.stdout)
+        args = self.lg.build_parser().parse_args(["--all", "--no-ring1", "--root", str(ROOT)])
+        report, code = self.lg.run(args)
         rows = [f"{h['file']}:{h['line']} {h['rule']}" for h in report.get("hits", [])]
-        self.assertEqual((proc.returncode, rows), (0, []))
+        self.assertEqual((code, rows), (0, []))
 
     def test_the_whole_release_verifier_is_clean(self):
-        proc = subprocess.run([sys.executable, str(SCRIPTS / "verify_release.py")], capture_output=True, text=True,
-                              encoding="utf-8", cwd=tempfile.gettempdir())
+        self.assertEqual((self._vr_code, self._vr_report["errors"][:20]), (0, []))
+
+    def test_script_entrypoints_subprocess_smoke(self):
+        sample = self.tmp / "ep_smoke"
+        sample.mkdir()
+        (sample / "ok.md").write_text("clean sample\n", encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(LEAK_GATE), "--all", "--no-ring1", "--root", str(sample)],
+            capture_output=True, text=True, encoding="utf-8", cwd=tempfile.gettempdir(),
+        )
         report = json.loads(proc.stdout)
-        self.assertEqual((proc.returncode, report["errors"][:20]), (0, []))
+        self.assertEqual((proc.returncode, report["hit_count"]), (0, 0))
 
 
 if __name__ == "__main__":

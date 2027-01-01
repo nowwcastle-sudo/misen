@@ -7,29 +7,19 @@ archive plan and the release package built from approved ledger objects. Platfor
 """
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
-import math
-import ntpath
-import operator
-import os
-import random
-import re
-import tempfile
-import unicodedata
+import argparse, json, math, ntpath, operator, random, re, shutil, unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from html import escape
 from itertools import combinations
 from pathlib import Path, PureWindowsPath
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from typing import Any, Callable
+from urllib.parse import quote, urlsplit, urlunsplit
 
-from misen import prose_lint as pl
-from misen import rig as rigmod
+from misen import core_io, prose_lint as pl, rig as rigmod
+from misen.prompt_canon import audit_visual_matrix_3block, detect_expression_clones
 
 SPEC_SCHEMA = "work_spec/1"
-SPEC_SCHEMA_ALIASES = {"5.0": "work_spec/1"}
 PLATFORM_RESOURCE = ("profiles", "targets", "crack_platform.json")
 PLATFORM_LIMIT_KEYS = (
     "prompt_max_utf16", "starting_sets_max", "starting_name_max_utf16", "starting_opening_max_utf16",
@@ -68,7 +58,6 @@ _as_list, _hard, _warn, _gate = pl._as_list, pl._hard, pl._warn, pl._gate
 utf16_len = pl.utf16_len
 
 
-# ---------------------------------------------------------------- platform profile
 def load_platform_profile(path: str | Path | None = None) -> dict:
     """The packaged Crack platform profile, optionally overlaid by an explicit JSON file; numeric limits are validated."""
     profile = rigmod.read_resource_json(*PLATFORM_RESOURCE)
@@ -94,10 +83,13 @@ def load_platform_profile(path: str | Path | None = None) -> dict:
 def platform_summary(profile: dict | None = None) -> dict:
     """The ``platform_profile`` section of ``explain-thresholds``."""
     profile = profile or load_platform_profile()
-    return {"source": profile["_source"], "profile_id": profile.get("profile_id"),
-            "verified_date": profile.get("verified_date"),
-            "limits": {key: profile[key] for key in PLATFORM_LIMIT_KEYS},
-            "ops_gates": profile.get("ops_gates", {})}
+    return {
+        "source": profile["_source"],
+        "profile_id": profile.get("profile_id"),
+        "limits": {key: profile[key] for key in PLATFORM_LIMIT_KEYS},
+        "keywordbook_modes": profile.get("keywordbook_modes", {}),
+        "ops_gates": profile.get("ops_gates", {}),
+    }
 
 
 def template_limits(profile: dict) -> tuple[int, int, int]:
@@ -112,7 +104,6 @@ def simultaneous_cap(profile: dict) -> int:
                - profile["spec_house_limits"]["keyword_simultaneous_reserved_always_on"])
 
 
-# ---------------------------------------------------------------- field readers
 def text_field(obj: dict, key: str, default: str = "") -> str:
     value = obj.get(key, default)
     if not isinstance(value, str):
@@ -141,8 +132,7 @@ def _integer(obj: dict, key: str, default=None) -> int:
     return value
 
 
-def canonical_sha256(value) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+canonical_sha256 = core_io.canonical_sha256
 
 
 def resolve_spec(spec: dict, base: Path) -> dict:
@@ -153,10 +143,8 @@ def resolve_spec(spec: dict, base: Path) -> dict:
     for record, key in sources:
         filename = text_field(record, key + "_file")
         if filename:
-            path = Path(filename)
-            if path.is_absolute() or path.drive:
-                raise ValueError(f"{key}_file: 스펙 기준 상대 경로가 필요합니다.")
-            record[key] = (base / path).read_text(encoding="utf-8-sig")
+            path = core_io.safe_resolve_under(base, filename, f"{key}_file")
+            record[key] = path.read_text(encoding="utf-8-sig")
         else:
             record[key] = text_field(record, key)
         record.pop(key + "_file", None)
@@ -164,16 +152,13 @@ def resolve_spec(spec: dict, base: Path) -> dict:
 
 
 def spec_schema(spec: dict) -> str:
-    """The canonical schema id of a spec, resolving read aliases."""
+    """The canonical schema id of a spec."""
     declared = spec.get("schema_version")
-    resolved = SPEC_SCHEMA_ALIASES.get(declared, declared)
-    if resolved != SPEC_SCHEMA:
-        accepted = ", ".join([SPEC_SCHEMA, *SPEC_SCHEMA_ALIASES])
-        raise ValueError(f"지원 스키마: {accepted} (현재: {declared!r}).")
-    return resolved
+    if declared != SPEC_SCHEMA:
+        raise ValueError(f"지원 스키마: {SPEC_SCHEMA} (현재: {declared!r}).")
+    return declared
 
 
-# ---------------------------------------------------------------- front door
 def _extract_info_blocks(text: str) -> list[list[str]]:
     blocks = re.findall(r"```info\s*\r?\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
     return [[line for line in blk.splitlines() if line.strip()] for blk in blocks]
@@ -283,7 +268,6 @@ def front_door_findings(front: dict, template: str, keywordbook: list, profile: 
     return errors, warnings, metrics
 
 
-# ---------------------------------------------------------------- stats, endings, simulation
 def _by_id(records: list[dict], label: str, errors: list[str]) -> dict:
     result = {}
     for record in records:
@@ -358,83 +342,15 @@ def _check_rarity(endings: list[dict], label: str, errors: list[str]) -> None:
                       f"SR+SSR < N+R).")
 
 
-def _ending_simulation(starts: list[dict], stats: dict, endings: dict, target: int,
-                       errors: list[str], warnings: list[str]) -> dict:
-    results = {}
-    for start in starts:
-        candidates = [endings[eid] for eid in rows(start, "ending_ids", str)]
-        if not candidates:
-            continue
-        key = text_field(start, "id")
-        triggers = [" ".join(text_field(end, "trigger_prompt").casefold().split()) for end in candidates]
-        if any(not trigger for trigger in triggers) or len(set(triggers)) != len(triggers):
-            errors.append(f"{key}: 비어 있거나 동일한 trigger_prompt가 엔딩을 가립니다.")
-        active = [stats[sid] for sid in rows(start, "stat_ids", str)]
-        conditions = {end["id"]: [(c["stat_id"], OPS[c["op"]], c["value"]) for c in end.get("conditions", [])]
-                      for end in candidates}
-        min_turns = {end["id"]: end["min_turn"] for end in candidates}
-        combine = {end["id"]: any if end.get("logic") == "OR" else all for end in candidates}
-        initial = {stat["id"]: stat.get("default", stat["min"]) for stat in active}
-        changes = [(stat["id"], stat["min"], stat["max"],
-                    [delta for _, delta in sorted(stat.get("delta_guide", {}).items())])
-                   for stat in active]
-        low_ids = [end["id"] for end in candidates if end["rarity"] in {"N", "R"}]
-        high_ids = [end["id"] for end in candidates if end["rarity"] in {"SR", "SSR"}]
-        reach = {end["id"]: [] for end in candidates}
-        overlap = set()
-        capture = Counter()
-        horizon = max(target * 2, math.ceil(target * 1.3) + 1)
-        rng = random.Random(42)
-        for _ in range(1000):
-            values = dict(initial)
-            first = {}
-            for turn in range(1, horizon + 1):
-                for sid, low, high, guides in changes:
-                    if not guides:
-                        continue
-                    change = rng.choice(guides)
-                    if isinstance(change, list):
-                        mode = change[1] if len(change) == 3 else sum(change) / 2
-                        change = rng.triangular(change[0], change[-1], mode)
-                    values[sid] = max(low, min(high, values[sid] + change))
-                eligible = [eid for eid, rules in conditions.items() if turn >= min_turns[eid] and
-                            (not rules or combine[eid](compare(values[sid], threshold) for sid, compare, threshold in rules))]
-                if len(eligible) > 1:
-                    overlap.update(combinations(sorted(eligible), 2))
-                for eid in eligible:
-                    first.setdefault(eid, turn)
-                if len(first) == len(candidates) and (
-                    len(eligible) == len(candidates) or len(overlap) == len(candidates) * (len(candidates) - 1) // 2
-                ):
-                    break
-            first_low = min((first.get(eid, math.inf) for eid in low_ids), default=math.inf)
-            for eid, times in reach.items():
-                times.append(first.get(eid, math.inf))
-                if eid in high_ids and first_low < first.get(eid, math.inf) < math.inf:
-                    capture[eid] += 1
-        result = {}
-        for ending in candidates:
-            eid = ending["id"]
-            times = sorted(reach[eid])
-            quantiles = {f"p{q}": (t if math.isfinite(t) else None)
-                         for q in (10, 50, 90) for t in [times[q * 10 - 1]]}
-            reached = sum(math.isfinite(t) for t in times)
-            rate = capture[eid] / reached if reached and eid in high_ids else None
-            result[eid] = {**quantiles, "reach_rate": reached / 1000, "capture_rate": rate}
-            if rate is not None and rate > 0.05:
-                warnings.append(f"{key}/{eid}: 하위 엔딩 선점률 {rate:.1%}.")
-            if ending["rarity"] == "SSR" and times[499] > target * 1.3:
-                warnings.append(f"{key}/{eid}: SSR 중앙 도달 턴이 목표의 130% 초과 또는 미도달.")
-        for left, right in sorted(overlap):
-            if " ".join(endings[left]["trigger_prompt"].casefold().split()) != " ".join(
-                endings[right]["trigger_prompt"].casefold().split()
-            ):
-                warnings.append(f"{key}: 엔딩 조건 중첩 {left}, {right}.")
-        results[key] = {"runs": 1000, "seed": 42, "horizon": horizon, "endings": result}
-    return results
+from misen.targets.crack_sim import (
+    KOREAN_VALID_SUFFIXES, TRIGGER_PROBE_INPUTS, VALID_SIM_MODES, _INLINE_IMAGE_REF_RE,
+    _and_conditions_satisfiable, _check_trigger_vocabulary, _compile_ending_check, _ending_simulation,
+    _extract_slot_tokens, _grid_probes, _load_driver_turns, _stat_interval_satisfiable,
+    analyze_korean_keyword_matches, generate_2x2_trigger_probes, generate_per_trigger_probes,
+    keywordbook_mode_limits, simulate_session, trigger_probe_report, trigger_registry,
+)
 
 
-# ---------------------------------------------------------------- media matrix inside a spec
 def _matrix_items(matrix: dict, endings: list[dict]) -> tuple[list[dict], set, set, set]:
     items = [dict(item) for item in rows(matrix, "cuts")]
     characters, locations = rows(matrix, "characters"), rows(matrix, "locations")
@@ -558,7 +474,6 @@ def _check_keywords(spec: dict, terms: set, sources: list[str], errors: list[str
         errors.append(f"키워드 동시 발동 {len(matches)}개: {', '.join(matches)}.")
 
 
-# ---------------------------------------------------------------- spec report
 def spec_report(spec: dict, *, strict_prose: bool = False, profile: dict | None = None) -> tuple[dict, list[dict]]:
     """Validate a resolved ``work_spec/1`` and return (report, planned media assets)."""
     profile = profile or load_platform_profile()
@@ -689,7 +604,7 @@ def spec_report(spec: dict, *, strict_prose: bool = False, profile: dict | None 
         errors.extend(prose_report["s1_issues"])
     for index, item in enumerate(items):
         item.setdefault("phase", "gate_a" if item["kind"] == "cover" or index < GATE_A_CUTS else "gate_b")
-        item.setdefault("seed", int.from_bytes(hashlib.sha256(item["asset_id"].encode()).digest()[:4], "big"))
+        item.setdefault("seed", int(core_io.sha256_bytes(item["asset_id"].encode())[:8], 16))
     metrics.update(asset_count=len(items), ending_simulation=simulation, prose_humanize_report=prose_report)
     return {"ok": not errors, "errors": errors, "warnings": warnings, "metrics": metrics}, items
 
@@ -717,8 +632,6 @@ def compare_assets(items: list[dict], assets_dir: Path | None, registered: Path 
 
 def write_compiled(out: Path, spec: dict, items: list[dict], source: Path) -> None:
     """Write the builder package: split JSON documents, ``custom_prompt.txt`` and the checklist."""
-    def encode(value: object) -> str:
-        return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
     plan = {"schema_version": "matrix_plan/1", "spec_hash": canonical_sha256(spec),
             "source_dir": str(source.resolve()), "title": spec["front_door"]["title"], "assets": items}
     documents = {
@@ -730,11 +643,13 @@ def write_compiled(out: Path, spec: dict, items: list[dict], source: Path) -> No
     }
     out.mkdir(parents=True, exist_ok=True)
     for filename, value in documents.items():
-        (out / filename).write_text(encode(value), encoding="utf-8")
-    (out / "custom_prompt.txt").write_text(spec["custom_template"], encoding="utf-8")
-    (out / "builder_checklist.md").write_text(
+        core_io.atomic_write_json(out / filename, value)
+    core_io.atomic_write_text(out / "custom_prompt.txt", spec["custom_template"])
+    core_io.atomic_write_text(
+        out / "builder_checklist.md",
         "# 빌더 점검\n\n- [ ] 타깃·등급·공개 트랙 확인\n- [ ] 시작 설정·스탯·엔딩 연결 확인\n"
-        "- [ ] Gate A 육안 검수와 비공개 시험\n- [ ] 파일명과 등록 목록 일치 확인\n", encoding="utf-8")
+        "- [ ] Gate A 육안 검수와 비공개 시험\n- [ ] 파일명과 등록 목록 일치 확인\n",
+    )
 
 
 SPEC_SKELETON = {
@@ -797,207 +712,9 @@ def run_preflight(data: dict, base: Path, *, strict: bool = False, strict_prose:
     return result, 0 if passed else 1
 
 
-# ---------------------------------------------------------------- visual matrix: expression clones and three blocks
-DEFAULT_VISUAL_POLICY: dict = {
-    "zero_expression_clones": True,
-    "block_ratios": {"A_state_change_dense": 0.65, "B_narrative_turns_2p": 0.20, "C_stage_prop_inserts": 0.15},
-    "block_ratio_tolerance": 0.10,
-    "first_batch_canary_cap": 25,
-    "first_batch_min_cuts": 20,
-    "first_batch_min_yield": 0.5,
-}
-BLOCK_KEYS = {"A": "A_state_change_dense", "B": "B_narrative_turns_2p", "C": "C_stage_prop_inserts"}
-BLOCK_A_AXES = ("character", "outfit", "action", "camera", "emotion_archetype")
-BLOCK_C_KINDS = {"stage_banner", "prop_insert", "impact_insert"}
-EXPRESSION_FIELDS = ("emotion", "emotion_archetype", "expression", "face", "mood")
-IDENTITY_FIELDS = ("character", "category", "outfit", "action", "pose", "camera", "composition", "location_id",
-                   "location", "prop", "cast", "cast_count", "kind", "block")
 
 
-def _slot_block(slot: dict) -> str | None:
-    value = str(slot.get("block", "")).strip()
-    if value in BLOCK_KEYS:
-        return value
-    return next((short for short, full in BLOCK_KEYS.items() if value == full), None)
 
-
-def detect_expression_clones(slots: list[dict]) -> list[dict]:
-    """Groups of slots that differ only by emotion or expression; every such clone is forbidden."""
-    groups: dict[tuple, list[dict]] = {}
-    for slot in slots or []:
-        if not isinstance(slot, dict):
-            continue
-        if all(slot.get(field) in (None, "", [], 0) for field in IDENTITY_FIELDS if field != "block"):
-            continue
-        identity = tuple(json.dumps(slot.get(field), ensure_ascii=False, sort_keys=True) for field in IDENTITY_FIELDS)
-        groups.setdefault(identity, []).append(slot)
-    clones = []
-    for members in groups.values():
-        if len(members) > 1:
-            first = members[0]
-            clones.append({
-                "identity": {f: first.get(f) for f in IDENTITY_FIELDS if first.get(f) not in (None, "", [])},
-                "asset_ids": [str(m.get("asset_id", f"#{i}")) for i, m in enumerate(members)],
-                "expressions": [next((m.get(f) for f in EXPRESSION_FIELDS if m.get(f)), None) for m in members],
-            })
-    return clones
-
-
-def audit_visual_matrix_3block(slots: list[dict], policy: dict | None = None,
-                               first_batch_report: dict | None = None) -> dict:
-    """Zero expression clones, the A/B/C state-change mix (within the policy tolerance) and the first-batch canary gate."""
-    pol = rigmod.deep_merge(DEFAULT_VISUAL_POLICY, policy or {})
-    errors: list[str] = []
-    warnings: list[str] = []
-    slots = [s for s in slots or [] if isinstance(s, dict)]
-    counts = Counter()
-    for index, slot in enumerate(slots, 1):
-        label = slot.get("asset_id", f"#{index}")
-        block = _slot_block(slot)
-        if block is None:
-            errors.append(f"{label}: block은 A/B/C 중 하나여야 합니다.")
-            continue
-        counts[block] += 1
-        if block == "A":
-            missing = [axis for axis in BLOCK_A_AXES if not str(slot.get(axis, "")).strip()]
-            if missing:
-                errors.append(f"{label}: Block A 상태변화 밀집 축 누락 {missing}.")
-        elif block == "B":
-            if not (slot.get("narrative_turn") is True or int(slot.get("cast_count") or 0) >= 2 or slot.get("prop_handoff")):
-                errors.append(f"{label}: Block B는 서사 전환·2P·소품 인계 중 하나가 필요합니다.")
-        else:
-            slot_kind = slot.get("slot_kind") or slot.get("kind")
-            if slot_kind not in (BLOCK_C_KINDS | {"banner"}) or (int(slot.get("cast_count") or 0) > 0
-                                                                 and slot.get("anatomy_risk") != "none"):
-                errors.append(f"{label}: Block C는 무대 배너·소품/충격 인서트(해부 위험 0)만 허용합니다.")
-    total = sum(counts.values())
-    ratios = {BLOCK_KEYS[b]: round(counts[b] / total, 4) if total else 0.0 for b in BLOCK_KEYS}
-    tolerance = float(pol["block_ratio_tolerance"])
-    drift = {key: round(ratios[key] - float(target), 4) for key, target in pol["block_ratios"].items()}
-    off = {key: value for key, value in drift.items() if abs(value) > tolerance + 1e-9}
-    if off:
-        (errors if total >= int(pol["first_batch_min_cuts"]) else warnings).append(f"3블록 비율 이탈 (허용 ±{tolerance}): {off}.")
-    clones = detect_expression_clones(slots)
-    clone_count = sum(len(group["asset_ids"]) - 1 for group in clones)
-    if pol["zero_expression_clones"] and clone_count:
-        errors.append(f"표정 클론 {clone_count}장: " + "; ".join(", ".join(g["asset_ids"]) for g in clones[:3]) + ".")
-    first = [s for s in slots if s.get("batch") == 1 or s.get("first_batch") is True]
-    later = [s for s in slots if isinstance(s.get("batch"), int) and s["batch"] >= 2]
-    cap = int(pol["first_batch_canary_cap"])
-    if len(first) > cap:
-        errors.append(f"첫 배치 {len(first)}컷: 카나리 상한 {cap} 초과.")
-    elif first and len(first) < int(pol["first_batch_min_cuts"]):
-        warnings.append(f"첫 배치 {len(first)}컷: 수율 판정 하한 {pol['first_batch_min_cuts']}컷 미만.")
-    report = first_batch_report or {}
-    batch_yield = report.get("yield")
-    if batch_yield is None and report.get("cuts"):
-        batch_yield = report.get("passed", 0) / report["cuts"]
-    gate_open = report.get("approved") is True and batch_yield is not None and batch_yield >= float(pol["first_batch_min_yield"])
-    if later and not gate_open:
-        errors.append("첫 배치 수율·GPU-sec 게이트 승인 전 확장 배치 금지.")
-    return {
-        "ok": not errors, "errors": errors, "warnings": warnings,
-        "metrics": {"total": total, "blocks": {BLOCK_KEYS[b]: counts[b] for b in BLOCK_KEYS}, "ratios": ratios,
-                    "ratio_drift": drift, "expression_clone_count": clone_count, "expression_clones": clones,
-                    "first_batch_cuts": len(first), "expansion_cuts": len(later), "first_batch_yield": batch_yield,
-                    "first_batch_gpu_sec_per_passed_cut": report.get("gpu_sec_per_passed_cut"),
-                    "first_batch_gate_open": gate_open},
-    }
-
-
-# ---------------------------------------------------------------- 2x2 trigger probes
-TRIGGER_PROBE_INPUTS = ("{categories, situations} · [{category, situation, asset_id}] · "
-                        "[{trigger: '분류_상황', asset_id}] · crack_package.json(image_triggers) · "
-                        "work_spec.json(media_matrix.cuts)")
-
-
-def trigger_registry(triggers) -> dict[tuple[str, str], str]:
-    """Normalize every accepted probe input to ``{(category, situation): asset_id}``.
-
-    A trigger without ``_`` keeps situation ``''``: it is probed per trigger and never placed in the 2x2 grid.
-    """
-    if isinstance(triggers, dict):
-        if "categories" in triggers or "situations" in triggers:
-            categories = [pl.nfc(str(c)) for c in triggers.get("categories") or []]
-            situations = [pl.nfc(str(s)) for s in triggers.get("situations") or []]
-            return {(c, s): f"{c}_{s}" for c in categories for s in situations}
-        matrix = triggers.get("media_matrix")
-        triggers = triggers.get("image_triggers", matrix.get("cuts") if isinstance(matrix, dict) else None)
-    registry: dict[tuple[str, str], str] = {}
-    for entry in triggers if isinstance(triggers, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        category, situation = str(entry.get("category") or "").strip(), str(entry.get("situation") or "").strip()
-        if not (category and situation):
-            category, _, situation = str(entry.get("trigger") or "").strip().partition("_")
-        if category:
-            key = (pl.nfc(category), pl.nfc(situation))
-            registry[key] = str(entry.get("asset_id") or "_".join(filter(None, key)))
-    return registry
-
-
-def _check_trigger_vocabulary(registry: dict[tuple[str, str], str]) -> None:
-    vocabulary = list(dict.fromkeys(word for key in registry for word in key if word))
-    for left, right in combinations(vocabulary, 2):
-        if left in right or right in left:
-            raise ValueError(f"트리거 어휘 부분문자열 충돌: {left}, {right}")
-
-
-def _grid_probes(registry: dict[tuple[str, str], str]) -> list[dict] | None:
-    categories = list(dict.fromkeys(c for c, s in registry if s))
-    situations = list(dict.fromkeys(s for _, s in registry if s))
-    for cat_pair in combinations(categories, 2):
-        for sit_pair in combinations(situations, 2):
-            cells = [(c, s) for c in cat_pair for s in sit_pair]
-            if all(cell in registry for cell in cells):
-                assets = [registry[cell] for cell in cells]
-                return [{"probe_id": f"P{n}", "category": c, "situation": s, "expect_asset_id": registry[(c, s)],
-                         "must_not_fire": [a for a in assets if a != registry[(c, s)]],
-                         "utterance": f"{c}의 {s} 장면이 화면에 나오도록 이어 가 줘."}
-                        for n, (c, s) in enumerate(cells, 1)]
-    return None
-
-
-def generate_2x2_trigger_probes(triggers) -> list[dict]:
-    """The private-room 2x2 live probe set (2 categories x 2 situations)."""
-    registry = trigger_registry(triggers)
-    _check_trigger_vocabulary(registry)
-    probes = _grid_probes(registry)
-    if probes is None:
-        raise ValueError("2×2 완전 격자(분류 2 × 상황 2)를 만들 수 있는 트리거 조합이 없습니다.")
-    return probes
-
-
-def generate_per_trigger_probes(registry: dict[tuple[str, str], str]) -> list[dict]:
-    """One narration probe and one dialogue probe per trigger; every other asset must stay silent."""
-    assets = list(dict.fromkeys(registry.values()))
-    probes = []
-    for n, ((category, situation), asset) in enumerate(registry.items(), 1):
-        phrase = f"{category}의 {situation}" if situation else category
-        for form, utterance in (("prose", f"{phrase} 장면이 화면에 나오도록 서술로 이어 가 줘."),
-                                ("dialogue", f"{phrase} 장면을 인물 대사로 이어 가 줘.")):
-            probes.append({"probe_id": f"T{n}-{form}", "form": form, "category": category, "situation": situation,
-                           "expect_asset_id": asset, "must_not_fire": [a for a in assets if a != asset],
-                           "utterance": utterance})
-    return probes
-
-
-def trigger_probe_report(data) -> dict:
-    """The 2x2 grid when the triggers form one, else a per-trigger prose x dialogue matrix with a warning."""
-    registry = trigger_registry(data)
-    if not registry:
-        raise ValueError(f"트리거가 없습니다. 허용 입력: {TRIGGER_PROBE_INPUTS}")
-    _check_trigger_vocabulary(registry)
-    probes = _grid_probes(registry)
-    if probes is not None:
-        return {"ok": True, "errors": [], "warnings": [], "mode": "2x2_grid", "probes": probes}
-    return {"ok": True, "errors": [], "mode": "per_trigger_prose_dialogue",
-            "warnings": [f"2×2 완전 격자(분류 2 × 상황 2)가 없어 트리거 {len(registry)}개를 서술·대사 프로브로 "
-                         "대신 만들었습니다. 분류×상황 교차 발동까지 실증하려면 빠진 칸의 트리거를 채웁니다."],
-            "probes": generate_per_trigger_probes(registry)}
-
-
-# ---------------------------------------------------------------- release-track rights
 def _folded(value) -> str:
     return re.sub(r"[\s_.\-]+", "", unicodedata.normalize("NFKC", str(value)).casefold())
 
@@ -1039,7 +756,6 @@ def audit_release_manifest(manifest: dict, rig: rigmod.Rig | None = None) -> dic
                         "policy_layers": rights.get("policy_layers", [])}}
 
 
-# ---------------------------------------------------------------- compile-check: Decision Fork invariants I1~I8
 RULE_LINE_RE = re.compile(r"마라|말라|말 것|금지|않는다|않음|하지 않|규칙|원칙|대신 쓰지|허용|해야|하지\s*마|[가-힣]면[\s,]|경우|할 때")
 
 
@@ -1246,7 +962,6 @@ def compile_check(cards: dict, novel_text: str | None, crack: dict, profile: dic
     return pl.finalize(report, strict)
 
 
-# ---------------------------------------------------------------- export-work-spec: crack_package -> work_spec/1
 SLOT_KIND_TO_SPEC = {"stage_banner": "banner", "banner": "banner", "card": "card"}
 SPEC_PASS_THROUGH = ("release_track", "track", "is_original_submission", "narrative_profile")
 SPEC_LIST_PASS_THROUGH = ("example_dialogs", "stats", "endings", "shortcuts")
@@ -1267,12 +982,11 @@ WORK_SPEC_FIELD_MAP: dict[str, str] = {
 GENERATOR = "misen crack export-work-spec"
 
 
-def build_work_spec(cards: dict, crack: dict, *, compat_v5: bool = False) -> dict:
-    """Deterministic projection of a validated crack package onto ``work_spec/1`` (``compat_v5`` writes schema ``5.0``)."""
+def build_work_spec(cards: dict, crack: dict) -> dict:
+    """Deterministic projection of a validated crack package onto ``work_spec/1``."""
     front = crack.get("front_door") if isinstance(crack.get("front_door"), dict) else {}
     rating = front.get("safety_rating", crack.get("safety_rating", "safe"))
-    schema = next(old for old, new in SPEC_SCHEMA_ALIASES.items() if new == SPEC_SCHEMA) if compat_v5 else SPEC_SCHEMA
-    spec: dict = {"schema_version": schema}
+    spec: dict = {"schema_version": SPEC_SCHEMA}
     spec.update({key: crack[key] for key in SPEC_PASS_THROUGH if key in crack})
     spec["target_session_turns"] = crack.get("target_session_turns", 100)
     spec["safety_rating"] = rating
@@ -1323,8 +1037,7 @@ def build_work_spec(cards: dict, crack: dict, *, compat_v5: bool = False) -> dic
 
 def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, layouts: dict | None = None,
                      layout_checked: bool = False, profile: dict | None = None, thresholds: dict | None = None,
-                     label: str = "work_spec", strict: bool = False, genre_profile: str | None = None,
-                     compat_v5: bool = False) -> tuple[dict, dict | None]:
+                     label: str = "work_spec", strict: bool = False, genre_profile: str | None = None) -> tuple[dict, dict | None]:
     """Validate (cards at stage ``locked`` + compile-check), project, then preflight the result with strict prose.
 
     Returns (report, spec). ``spec`` is None when validation failed: unvalidated inputs are never converted.
@@ -1340,7 +1053,7 @@ def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, la
     if not (card_report["ok"] and compile_report["ok"]):
         report["metrics"]["blocked"] = "검증을 통과하지 못한 입력은 변환하지 않는다"
         return pl.finalize(report, strict), None
-    spec = build_work_spec(cards, crack, compat_v5=compat_v5)
+    spec = build_work_spec(cards, crack)
     missing = [key for key in ("target", "title", "one_line_intro", "tags") if not spec["front_door"].get(key)]
     _warn(gates, "export.front_door_fields", not missing, missing, "crack_package.front_door",
           "work_spec 전용 칸 누락: " + ", ".join(missing), tag="INFO")
@@ -1351,18 +1064,6 @@ def export_work_spec(cards: dict, crack: dict, novel_text: str | None = None, la
     report["metrics"].update({"assets": len(items), "preflight_errors": pre["errors"], "preflight_warnings": pre["warnings"],
                               "provenance": spec["provenance"], "field_map": WORK_SPEC_FIELD_MAP})
     return pl.finalize(report, strict), spec
-
-
-# ---------------------------------------------------------------- Gate A age review
-def _write_json_atomic(path: Path, value) -> None:
-    handle, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-        os.replace(tmp_name, path)
-    except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
 
 
 def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: list[str] | None = None) -> dict:
@@ -1397,42 +1098,13 @@ def approve_gate_a(receipt_path: str | Path, age_review: str = "ok", asset_ids: 
                 row["age_review"], row["age_review_utc"] = "ok", stamp
                 approved.append(aid)
     if approved:
-        _write_json_atomic(path, receipt)
+        core_io.atomic_write_json(path, receipt, sort_keys=False)
     return {"ok": not skipped, "receipt": str(path), "age_review": age_review, "approved": approved,
             "already_approved": already, "skipped": skipped}
 
 
-# ---------------------------------------------------------------- showcase builder
-SENSITIVE = re.compile(
-    r"-----BEGIN [^-]*PRIVATE KEY-----|"
-    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
-    r"(?<!\d)\d{6}[-\s]?[1-8]\d{6}(?!\d)|"
-    r"(?<!\d)(?:\+82[- .]?(?:0)?|0)1[016789][- .]?\d{3,4}[- .]?\d{4}(?!\d)|"
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
-    r"AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b|"
-    r"\b(?:authorization[=:]\s*)?bearer\s+[A-Za-z0-9._~+/=-]{8,}|"
-    r"(?:api[ _-]?key|access[ _-]?token|session[ _-]?token|secret|password|cookie|"
-    r"비밀번호|토큰|계좌번호|주민등록번호)\s*[=:]\s*['\x22]?[^\s'\x22,;}{]{4,}",
-    re.I,
-)
-SENSITIVE_KEYS = re.compile(
-    r"^(?:api[ _-]?key|(?:access|refresh|session|auth)[ _-]?token|secret|password|cookie|authorization|"
-    r"email|phone|rrn|account[ _-]?number|비밀번호|토큰|계좌번호|주민등록번호|연락처)$", re.I)
-
-
 class ShowcaseRejected(ValueError):
     """The spec is ineligible for public showcase artifacts."""
-
-
-def _private_data(value: object) -> bool:
-    if isinstance(value, str):
-        return bool(SENSITIVE.search(unquote(value)))
-    if isinstance(value, list):
-        return any(_private_data(item) for item in value)
-    if isinstance(value, dict):
-        return any((bool(item) and SENSITIVE_KEYS.fullmatch(key)) or _private_data(key) or _private_data(item)
-                   for key, item in value.items())
-    return False
 
 
 def _base_url(value: str) -> str:
@@ -1466,7 +1138,7 @@ def build_showcase(spec: dict, asset_base_url: str, out: Path, *, source_dir: Pa
         raise ValueError("front_door와 showcase는 객체여야 합니다.")
     if spec.get("safety_rating", front.get("safety_rating", "safe")) == "unsafe":
         raise ShowcaseRejected("공개 쇼케이스에는 세이프티 작품을 사용하세요.")
-    if _private_data(spec) or _private_data(asset_base_url):
+    if core_io.has_sensitive_data(spec, strict=True) or core_io.has_sensitive_data(asset_base_url, strict=True):
         raise ShowcaseRejected("스펙에서 개인정보 또는 인증 정보와 유사한 패턴이 발견됐습니다.")
     starts = spec.get("start_settings", [])
     if not isinstance(starts, list):
@@ -1476,11 +1148,8 @@ def build_showcase(spec: dict, asset_base_url: str, out: Path, *, source_dir: Pa
             if record.get(key):
                 if source_dir is None:
                     raise ValueError("외부 문서를 검사할 스펙 경로가 필요합니다.")
-                root = source_dir.resolve()
-                path = (root / record[key]).resolve()
-                if not path.is_relative_to(root):
-                    raise ValueError("검사 문서는 스펙 폴더 안에 있어야 합니다.")
-                if _private_data(path.read_text(encoding="utf-8-sig")):
+                path = core_io.safe_resolve_under(source_dir, record[key], key)
+                if core_io.has_sensitive_data(path.read_text(encoding="utf-8-sig"), strict=True):
                     raise ShowcaseRejected("연결 문서에서 개인정보 또는 인증 정보 패턴이 발견됐습니다.")
     if showcase.get("rights_verified") is False:
         raise ShowcaseRejected("공개 에셋 사용권을 확인하세요.")
@@ -1514,12 +1183,11 @@ h1 {{font-size:clamp(2rem,5vw,4.5rem); line-height:1.08; margin:0}}
 """
     alt = re.sub(r"[\[\]\\\r\n]", "", title)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(html, encoding="utf-8")
-    (out / "crack_description_banner.md").write_text(f"![{alt}](<{banner}>)\n", encoding="utf-8")
+    core_io.atomic_write_text(out / "index.html", html)
+    core_io.atomic_write_text(out / "crack_description_banner.md", f"![{alt}](<{banner}>)\n")
     return {"ok": True, "files": ["index.html", "crack_description_banner.md"]}
 
 
-# ---------------------------------------------------------------- Notion archive plan (fail closed)
 def _page_key(value) -> str:
     return re.sub(r"[^0-9a-f]", "", str(value).casefold())
 
@@ -1555,7 +1223,6 @@ def notion_archive_plan(pages: list[dict], rig: rigmod.Rig | None = None, manife
     return {"ok": True, "archive": archive, "protected": protected, "protection_source": protection["source"]}
 
 
-# ---------------------------------------------------------------- release package from ledger objects
 IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
 
 
@@ -1570,8 +1237,7 @@ def _image_ext(data: bytes) -> str | None:
 
 def _write_report(out: Path, name: str, report: dict) -> str:
     path = out / "reports" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    core_io.atomic_write_json(path, report, sort_keys=False)
     return f"reports/{name}"
 
 
@@ -1585,26 +1251,27 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     from misen.targets import novel
 
     project, out = Path(project_dir), Path(out_dir)
+    project_resolved = project.resolve()
     missing = [name for name in ("scene_cards.json", "crack_package.json") if not (project / name).is_file()]
     if missing:
         return {"ok": False, "errors": [f"프로젝트 폴더에 {name} 없음" for name in missing]}
     cards, crack = pl.load_json(project / "scene_cards.json"), pl.load_json(project / "crack_package.json")
     verified: list[dict] = []
     for entry in objects:
-        path = Path(entry["object_path"])
-        if not path.is_absolute():
-            path = project / path
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        path = core_io.safe_resolve_under(project_resolved, entry["object_path"], "object_path")
+        if core_io.sha256_file(path) != entry["sha256"]:
             return {"ok": False, "errors": [f"{entry['beat_id']}: 승인 객체 해시 불일치"]}
-        verified.append({**entry, "data": data})
+        verified.append({**entry, "path": path})
     is_direct = cards.get("mode") == "crack_direct"
     prose = {e["beat_id"]: e for e in verified if e["kind"] == "prose"}
     visual = {e["beat_id"]: e for e in verified if e["kind"] == "visual"}
     ordered_ids = [sid for sid in novel.ordered_scene_ids(cards) if sid in prose]
     manuscript = None
     if prose and not is_direct:
-        manuscript = "\n".join(f"<!-- scene: {sid} -->\n{prose[sid]['data'].decode('utf-8-sig')}" for sid in ordered_ids)
+        manuscript = "\n".join(
+            f"<!-- scene: {sid} -->\n{prose[sid]['path'].read_text(encoding='utf-8-sig')}"
+            for sid in ordered_ids
+        )
     stage_dir = project / "stage"
     layout_checked = stage_dir.is_dir()
     locations = {s.get("location_id") for s in pl.cards_scenes(cards) if s.get("location_id")}
@@ -1623,7 +1290,8 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
         warnings.append("승인된 이미지가 아직 없는 에셋: " + ", ".join(missing_media))
     media, errors = [], []
     for aid in sorted(set(visual) & planned):
-        ext = _image_ext(visual[aid]["data"])
+        with visual[aid]["path"].open("rb") as handle:
+            ext = _image_ext(handle.read(16))
         if ext is None:
             errors.append(f"{aid}: 이미지 형식을 알 수 없습니다.")
         else:
@@ -1634,14 +1302,14 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     if media:
         (out / "media").mkdir(exist_ok=True)
     for aid, ext in media:
-        (out / "media" / f"{aid}{ext}").write_bytes(visual[aid]["data"])
+        shutil.copyfile(visual[aid]["path"], out / "media" / f"{aid}{ext}")
     spec_path = out / "work_spec.json"
-    spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    core_io.atomic_write_json(spec_path, spec, sort_keys=False)
     write_compiled(out / "compiled", resolved, items, out)
     reports = {"export": _write_report(out, "export.json", report),
                "compile_check": _write_report(out, "compile_check.json", compile_report)}
     result = {"ok": True, "warnings": warnings, "work_spec": "work_spec.json",
-              "work_spec_sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+              "work_spec_sha256": core_io.sha256_file(spec_path),
               "compiled_dir": "compiled", "reports": reports,
               "media": [{"asset_id": aid, "file": f"media/{aid}{ext}", "sha256": visual[aid]["sha256"]} for aid, ext in media],
               "missing_media": missing_media,
@@ -1653,12 +1321,16 @@ def build_release(objects: list[dict], project_dir: Path | str, out_dir: Path | 
     return result
 
 
-# ---------------------------------------------------------------- CLI
 def _emit(report: dict, out: str | None, code: int) -> int:
+    if (code != 0 or report.get("ok") is False) and "craft_remediation" not in report:
+        failed = [str(g.get("id")) for g in (report.get("gates") or []) if isinstance(g, dict) and g.get("status") == "FAIL"]
+        errs = report.get("errors") or ([report["error"]] if report.get("error") else [])
+        lead = ", ".join(failed[:4]) or "; ".join(str(e) for e in errs[:2]) or "crack gate failed"
+        report["craft_remediation"] = (f"Crack target check failed ({lead}).\n"
+                                       "Fix source cards/`crack_package.json` (never hand-edit `work_spec.json`), re-export, and re-run `preflight` & `simulate`.")
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
     print(text)
     return code
 
@@ -1750,13 +1422,12 @@ def _cmd_export(args) -> int:
         report, spec = export_work_spec(cards, crack, pl.read_text(args.novel) if args.novel else None, layouts,
                                         checked, load_platform_profile(args.profile),
                                         pl.load_thresholds_arg(args.thresholds_json), Path(args.out).name, args.strict,
-                                        args.genre_profile, args.compat_v5)
+                                        args.genre_profile)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     if spec is not None:
         target = Path(args.out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        core_io.atomic_write_json(target, spec, sort_keys=False)
         report["metrics"]["written"] = str(target)
     return _emit(report, args.report, 0 if report["ok"] else 1)
 
@@ -1806,18 +1477,13 @@ def _cmd_compile_direct(args) -> int:
             raise ValueError(f"crack_package 파일 없음: {crack_path}")
         pkg = pl.load_json(crack_path) if crack_path.is_file() else {}
         report, spec = crack_direct.compile_direct(
-            work_dir,
-            pkg,
-            profile=load_platform_profile(args.profile),
-            thresholds=pl.load_thresholds_arg(args.thresholds_json),
-            strict=args.strict,
-        )
+            work_dir, pkg, profile=load_platform_profile(args.profile),
+            thresholds=pl.load_thresholds_arg(args.thresholds_json), strict=args.strict)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     if spec is not None and args.out:
         target = Path(args.out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        core_io.atomic_write_json(target, spec, sort_keys=False)
         report.setdefault("metrics", {})["written"] = str(target)
     return _emit(report, args.report, 0 if report["ok"] else 1)
 
@@ -1829,7 +1495,6 @@ def _cmd_hook_audit(args) -> int:
         if not args.titles_file and not args.spec:
             raise ValueError("--titles-file 또는 --spec 중 하나가 필요합니다.")
         titles, inferred_target = crack_direct.load_titles_input(args.titles_file, args.spec)
-        target = args.target or inferred_target
         extra_bans: list[str] = []
         for entry in args.ban_list or []:
             candidate = Path(entry)
@@ -1838,15 +1503,28 @@ def _cmd_hook_audit(args) -> int:
             else:
                 extra_bans.extend(part.strip() for part in entry.split(",") if part.strip())
         report = crack_direct.audit_title_tournament(
-            titles,
-            target,
-            load_platform_profile(args.profile),
-            extra_bans,
-            min_candidates=args.min_candidates,
-        )
+            titles, args.target or inferred_target, load_platform_profile(args.profile),
+            extra_bans, min_candidates=args.min_candidates)
     except pl.INPUT_ERRORS as exc:
         return pl.input_error(exc)
     ok = report["ok"] and not (args.strict and report["warnings"])
+    return _emit(report, args.out, 0 if ok else 1)
+
+
+def _cmd_simulate(args) -> int:
+    try:
+        spec_path = Path(args.spec)
+        if not spec_path.is_file():
+            raise ValueError(f"스펙 파일 없음: {spec_path}")
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+        report = simulate_session(
+            spec, start_id=args.start, turns=args.turns, driver=args.driver,
+            profile=load_platform_profile(args.profile) if args.profile else None,
+            base_dir=spec_path.parent, mode=getattr(args, "mode", "standard"))
+    except pl.INPUT_ERRORS as exc:
+        return pl.input_error(exc)
+    ok = report["ok"] and not (args.strict and report["warnings"])
+    report["ok"] = ok
     return _emit(report, args.out, 0 if ok else 1)
 
 
@@ -1917,7 +1595,6 @@ def register(cli) -> None:
     p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
     p.add_argument("--thresholds-json", help="작품 craft_thresholds.json")
     p.add_argument("--genre-profile", help="thriller|romance|literary")
-    p.add_argument("--compat-v5", action="store_true", help="schema_version 5.0 읽기 호환 형태로 쓴다")
     p.add_argument("--strict", action="store_true")
     p.set_defaults(func=_cmd_export)
 
@@ -1954,6 +1631,17 @@ def register(cli) -> None:
     p.add_argument("--min-candidates", type=int, help="최소 후보 제목 수 덮어쓰기")
     p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
     p.add_argument("--strict", action="store_true")
+
+    p = command("simulate", _cmd_simulate, "work_spec/1 멀티턴 모의 대화 시뮬레이션(대필·루프·이미지·스탯/엔딩 진단)")
+    p.add_argument("--spec", required=True, help="work_spec.json 경로")
+    p.add_argument("--start", help="시작 설정 id (기본: 첫 번째 start_settings)")
+    p.add_argument("--turns", type=int, default=8, help="모의 대화 턴 수 (1~50, 기본 8)")
+    p.add_argument("--driver", default="deterministic",
+                   help="'deterministic' 또는 [{user, assistant}, ...] JSON 파일 경로")
+    p.add_argument("--mode", choices=VALID_SIM_MODES, default="standard",
+                   help="키워드북 한도 모드: standard (100/4) 또는 spec_house (20/3+1)")
+    p.add_argument("--profile", help="플랫폼 한도 덮어쓰기 JSON")
+    p.add_argument("--strict", action="store_true", help="WARN을 실패로 승격")
 
     p = command("explain-thresholds", _cmd_explain, "적용 임계값과 플랫폼 한도를 함께 출력", out=False)
     pl.add_explain_args(p)

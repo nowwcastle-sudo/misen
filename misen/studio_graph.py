@@ -14,10 +14,11 @@ import ntpath
 import os
 import re
 import sys
-from hashlib import sha256
 from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
-from uuid import uuid4
+
+from misen import core_io
+from misen.prompt_canon import resolve_profile, template_in_profile, template_short_id
 
 MATCHED_TIERS = {"Pure_10s": "Master_2K_Pure", "Flash_4s": "Master_2K_Fast"}
 AGE_GATED = {"safe_alluring", "adult_private"}
@@ -34,7 +35,7 @@ SAFETY_LABELS = {
 MAX_WEBP_BYTES = 4_850_000
 WEBP_FALLBACK_QUALITIES = (95, 92, 90, 88)
 PRODUCTION_DECODE = "vae_lanczos_2k"
-BAND_FEATHER_PX, BAND_INSET_PX, BAND_EDGE_PX = 32, 12, 8  # two-shot region masks: blur radius, inner and top/bottom inset
+BAND_FEATHER_PX, BAND_INSET_PX, BAND_EDGE_PX = 32, 12, 8
 REGISTRY_RELATIVE = ("custom_nodes", "ComfyUI-CrackStudio", "templates_registry.json")
 _windows_reserved = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
@@ -85,37 +86,6 @@ def comfy_api_url(flag: str | None = None) -> str:
     return flag or _load_rig().get("comfy.api_url") or "http://127.0.0.1:8188"
 
 
-def template_short_id(label: str) -> str:
-    """Map a registry label such as ``'T11_Name (note)'`` or a short key to its short template id."""
-    head = str(label).strip().split(" ", 1)[0]
-    if head.upper().startswith("SDXL"):
-        return head.upper()
-    if head.startswith("MixA"):
-        return "MixA"
-    return head.split("_", 1)[0]
-
-
-def resolve_profile(ref) -> dict:
-    """A template profile from a dict, profile id, template id, registry label or JSON path."""
-    from misen.rig import RigError, load_templates
-
-    if isinstance(ref, dict):
-        return ref
-    registry = load_templates()
-    try:
-        return registry.find(str(ref))
-    except RigError:
-        return registry.find(template_short_id(str(ref)))
-
-
-def template_in_profile(profile: dict, template_id) -> str | None:
-    """Short template id when ``template_id`` names one template of this profile."""
-    if not template_id or str(template_id) == profile.get("profile_id") or str(template_id).lower().endswith(".json"):
-        return None
-    short = template_short_id(template_id)
-    return short if short in profile.get("template_ids", []) else None
-
-
 def _lint():
     from misen import prompt_canon
 
@@ -130,9 +100,22 @@ def _label(options, key: str) -> str:
     prefix = key.casefold()
     matches = [label for label in options if label.casefold() == prefix
                or any(label.casefold().startswith(prefix + sep) for sep in (" ", "_"))]
-    if not key or len(matches) != 1:
-        raise ValueError(f"CrackStudio 옵션을 하나로 고를 수 없습니다: {key!r}")
-    return matches[0]
+    if len(matches) == 1:
+        return matches[0]
+    if key:
+        try:
+            profile = resolve_profile(key)
+        except ValueError:
+            profile = None
+        if isinstance(profile, dict):
+            reg_matches = [
+                label for rk in (profile.get("registry_template_keys") or [])
+                for label in options
+                if label == rk or label.casefold().startswith(rk.casefold() + " ")
+            ]
+            if len(reg_matches) == 1:
+                return reg_matches[0]
+    raise ValueError(f"CrackStudio 옵션을 하나로 고를 수 없습니다: {key!r}")
 
 
 def _tier_inputs(asset: dict, registry: dict | None = None, *, draft: bool = False) -> tuple[str, str, float]:
@@ -281,7 +264,6 @@ def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
         stage1, stage2 = recipe["modes"][mode]["stage1"], recipe["modes"][mode]["stage2"]
         (w1, h1), (wm, hm), (w2, h2) = _pipeline_sizes(recipe, asset)
         safety = asset.get("safety", "safe_clothed")
-        # A CFG 1.0 pass ignores the negative prompt.
         if safety == "adult_private" and (stage1["cfg"] <= 1.0 or stage2["cfg"] <= 1.0):
             raise ValueError(f"{aid}: adult_private 프리셋은 CFG 1.0 패스가 있는 pipeline으로 그릴 수 없습니다.")
         if safety == "safe_alluring" and not (
@@ -351,7 +333,6 @@ def build_pipeline_graph(asset: dict, registry: dict, *, band_masks=()) -> dict:
                     for idx, (lora_name, lora_weight) in enumerate(_lora_entries()):
                         chain_base = _add(graph, f"{which}_lora{idx}", "LoraLoaderModelOnly",
                                           model=chain_base, lora_name=lora_name, strength_model=lora_weight)
-            # Find the tail of the unet (+ optional unmerged lora stack) chain for this slot.
             base_link = [which + "_unet", 0]
             if merged_key not in style:
                 count = len(_lora_entries())
@@ -527,7 +508,7 @@ def sort_batch_queue(assets: list[dict], phase: str | None = None) -> list[dict]
 def checkpoint_key(spec_hash: str, asset_id: str, template: str, aspect: str, seed: int,
                    anchor_hash: str, safety: str) -> str:
     key_parts = (spec_hash, asset_id, template, aspect, seed, anchor_hash, safety)
-    return sha256(json.dumps(key_parts, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    return core_io.sha256_bytes(json.dumps(key_parts, separators=(",", ":"), ensure_ascii=False).encode())
 
 
 def build_face_inpaint_graph(asset: dict, registry: dict, *, previous: str, mask: str,
@@ -590,8 +571,6 @@ CLASS_COMPONENT = {
 }
 CHAIN_RANK = {"model": 0, "template_lora": 1, "ref_adapter": 2, "snap_ref": 2, "anima_lllite": 3,
               "pixel_head_tap": 4, "spectrum": 5, "pixel_decode": 6}
-# Output 0 of these nodes is a patched copy of their MODEL input, so bypassing them by relinking is safe.
-# AnimaRefGuider (GUIDER) and LoraLoader (MODEL + CLIP) are never auto-removed.
 MODEL_PASSTHROUGH = {"LoraLoaderModelOnly", "AnimaRefAdapter", "SnapRef", "SnapRefMixSockets", "SnapRefSimple",
                      "AnimaNormalizedAttentionGuidance", "AnimaModGuidance", "AnimaLLLiteApply", "AnimaPixelHeadTap",
                      "DiTSpectrumPatch", "EasyCache"}
@@ -601,8 +580,6 @@ CAPABILITY_FOR = {
     "spectrum": ("spectrum_ksampler",),
 }
 PIXEL_DECODER_CAPABILITIES = ("pixel_decoder_x2", "pixel_decoder_x2_candidate")
-# ComfyUI v0.47.4 /object_info: the SMC-CFG gain that profiles call spectrum_smc_cfg_scale is the
-# adaptive_smc_alpha input on every Spectrum sampler; DiTSpectrumPatch exposes the forced-actual tail.
 SPECTRUM_SMC_INPUTS = ("adaptive_smc_alpha", "smc_cfg_scale")
 LLLITE_3DPOSE = "anima_3dpose_outline_7000.safetensors"
 LLLITE_SUBFOLDERS = ("controlnet/crack_allow", "model_patches", "controlnet")
@@ -648,8 +625,6 @@ def cfg_from_graph(graph: dict, *, shot_kind: str = "1p", steps: int | None = No
                     for n in comps.get(comp, []) if "mod_w_profile" in graph[n]["inputs"]]
     mod_profile = next((p for p in mod_profiles if p != "off"), "off")
 
-    # Core AnimaLLLiteApply takes its weight through model_patch -> ModelPatchLoader.name and has no
-    # preserve_wrapper input; the custom-node variant names the weight in lllite_name.
     def lllite_weight(inputs: dict) -> str:
         link = inputs.get("model_patch")
         if not inputs.get("lllite_name") and isinstance(link, list) and len(link) == 2 and link[0] in graph:
@@ -879,7 +854,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
         cfg["chain"] = [c for c in cfg["chain"] if c not in {"pixel_head_tap", "pixel_decode"}]
         return _graph_vae_lanczos(graph) if graph_mode else True
 
-    # Guard 7: only verified capabilities attach; the decoder is production-locked.
     for component in ("ref_adapter", "snap_ref", "nag", "mod_guidance", "anima_lllite", "spectrum"):
         if cfg[component].get("enabled") and not caps & set(CAPABILITY_FOR[component]):
             ok = disable(component)
@@ -894,11 +868,9 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     ref_active = cfg["ref_adapter"].get("enabled") or cfg["snap_ref"].get("enabled")
     pd_active = cfg["pixel_decoder"].get("enabled")
 
-    # Guard 1: Anima-NAG cannot share a graph with RefAdapter v2 / SnapRef.
     if cfg["nag"].get("enabled") and ref_active:
         violate(1, "Anima-NAG cannot share a graph with RefAdapter v2/SnapRef; NAG stripped", fixed=disable("nag"))
 
-    # Guard 2: ref_guidance > 1 needs ref_end <= limit and an unforecast PixelDecoder tail.
     ref = cfg["ref_adapter"]
     if ref.get("enabled"):
         if "ref_guidance" not in ref and cfg["shot_kind"] == "1p":
@@ -920,7 +892,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
                 cfg["pixel_decoder"]["unskipped_final_steps"] = tail_needed
                 violate(2, f"PixelDecoder tail guard: unskipped_final_steps raised to {tail_needed}", fixed=True)
 
-    # Guard 3: AnimaModGuidance off under RefAdapter or when the profile disables it; step_i14 -> step_i8_skip27.
     mod = cfg["mod_guidance"]
     profile_name = (mod.get("profile") or guards_cfg["mod_w_profile"]) if mod.get("enabled") else "off"
     if profile_name == "off":
@@ -939,7 +910,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
                 graph[nid]["inputs"]["mod_w_profile"] = target
         violate(3, f"mod_w_profile {profile_name} -> {target} ({reason})", fixed=True)
 
-    # Guard 4: PixelDecoder x2 forbids multi-region ConditioningSetArea/Mask.
     if pd_active and cfg.get("conditioning_areas", 0) > 1:
         ok = lock_vae_lanczos()
         pd_active = False
@@ -948,7 +918,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     if pd_active and "shift_x" not in cfg.get("camera", {"shift_x": None}):
         warnings.append("PixelDecoder x2 layout should come from the 3D camera shift_x, not conditioning areas")
 
-    # Guard 5: wrapper chain order, LLLite wrapper and end, Spectrum without EasyCache at the profile SMC gain.
     ranks = [rank[c] for c in cfg["chain"] if c in rank]
     if ranks != sorted(ranks):
         if graph_mode:
@@ -998,7 +967,6 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
             warnings.append(f"no Spectrum node in this graph carries adaptive_smc_alpha (the live input behind "
                             f"spectrum_smc_cfg_scale={want}); the sampler default applies")
 
-    # Guard 6: the 3D-pose LLLite weight must resolve, and nothing else may hold the GPU.
     if lllite.get("enabled"):
         name = lllite.get("model") or ""
         if LLLITE_3DPOSE in name or "3dpose" in name.lower():
@@ -1025,7 +993,7 @@ def validate_and_guard_anima_graph(workflow_or_cfg: dict, template_profile, *, s
     return result
 
 
-LLLITE_ALIGN_PX = 16  # Anima DiT patch 2 x LLLite conditioning stride: other crop sizes silently bypass LLLite
+LLLITE_ALIGN_PX = 16
 
 
 def verify_inpaint_stitch(original_path, result_path, mask_path, *, crop_box=None, passes_used: int = 1) -> dict:
@@ -1077,23 +1045,6 @@ def _dilate(mask, radius: int):
     return out.astype(np.bool_)
 
 
-def _box_blur(values, radius: int):
-    import numpy as np
-
-    if radius <= 0:
-        return values.astype(np.float64)
-    out = values.astype(np.float64)
-    size = 2 * radius + 1
-    for axis in (0, 1):
-        padded = np.pad(out, [(radius, radius) if a == axis else (0, 0) for a in (0, 1)], mode="edge")
-        csum = np.cumsum(padded, axis=axis, dtype=np.float64)
-        csum = np.concatenate([np.zeros_like(np.take(csum, [0], axis=axis)), csum], axis=axis)
-        upper = np.take(csum, range(size, csum.shape[axis]), axis=axis)
-        lower = np.take(csum, range(0, csum.shape[axis] - size), axis=axis)
-        out = (upper - lower) / size
-    return out
-
-
 def composite_character_onto_signed_plate(pass1_color_path, character_rgba_or_rgb_path, character_mask_path, *,
                                           stage_manifest_path=None, pass4_object_id_path=None,
                                           foreground_object_colors=None, pass5_contact_ao_path=None,
@@ -1108,8 +1059,10 @@ def composite_character_onto_signed_plate(pass1_color_path, character_rgba_or_rg
     import numpy as np
     from PIL import Image
 
+    from misen import visual_qa
+
     pass1_color_path = Path(pass1_color_path)
-    plate_sha = sha256(pass1_color_path.read_bytes()).hexdigest()
+    plate_sha = core_io.sha256_file(pass1_color_path)
     if stage_manifest_path is not None:
         from misen.stage_3d import verify_stage_plate_manifest
 
@@ -1140,8 +1093,7 @@ def composite_character_onto_signed_plate(pass1_color_path, character_rgba_or_rg
         for color in foreground_object_colors:
             occluder |= np.all(ids == np.asarray(color, dtype=np.uint8), axis=-1)
     binary = mask > 0.5
-    # Feather inward only, so the character render's own background never bleeds onto the plate.
-    soft = _box_blur(binary.astype(np.float64), int(seam_feather_px)) if seam_feather_px > 0 else 1.0
+    soft = visual_qa.box_mean(binary.astype(np.float64), int(seam_feather_px)) if seam_feather_px > 0 else 1.0
     alpha = np.where(binary, np.clip(mask * soft, 0.0, 1.0), 0.0)
     alpha = np.where(occluder, 0.0, alpha)
     effective = alpha > 0.0
@@ -1174,7 +1126,7 @@ def composite_character_onto_signed_plate(pass1_color_path, character_rgba_or_rg
         out_path.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(result, "RGB").save(out_path, format="PNG")
         receipt["out_path"] = str(out_path)
-        receipt["out_sha256"] = sha256(out_path.read_bytes()).hexdigest()
+        receipt["out_sha256"] = core_io.sha256_file(out_path)
     return receipt
 
 
@@ -1204,7 +1156,7 @@ def encode_webp(source, *, max_bytes: int = MAX_WEBP_BYTES) -> tuple[bytes, dict
         data = buffer.getvalue()
         return data, {"webp_codec": "VP8L", "chunk": webp_chunk_type(data), "lossless": True, "quality": None,
                       "bytes": len(data), "max_bytes": max_bytes, "size": list(image.size),
-                      "sha256": sha256(data).hexdigest(), "attempts": attempts}
+                      "sha256": core_io.sha256_bytes(data), "attempts": attempts}
     for quality in WEBP_FALLBACK_QUALITIES:
         buffer = io.BytesIO()
         image.save(buffer, format="WEBP", quality=quality, method=6)
@@ -1213,57 +1165,9 @@ def encode_webp(source, *, max_bytes: int = MAX_WEBP_BYTES) -> tuple[bytes, dict
             data = buffer.getvalue()
             return data, {"webp_codec": "VP8_size_capped", "chunk": webp_chunk_type(data), "lossless": False,
                           "quality": quality, "bytes": len(data), "max_bytes": max_bytes, "size": list(image.size),
-                          "sha256": sha256(data).hexdigest(), "attempts": attempts}
+                          "sha256": core_io.sha256_bytes(data), "attempts": attempts}
     raise RenderFailed(f"{image.size[0]}x{image.size[1]} WebP는 품질 {WEBP_FALLBACK_QUALITIES[-1]}에서도 "
                        f"{max_bytes} B를 넘습니다. 해상도는 유지하고 원판을 다시 확인하세요.")
-
-
-FONT_FILE_PREFERENCE = (
-    "NotoSansCJKkr-Bold.otf", "NotoSansCJK-Bold.ttc", "NotoSansKR-Bold.ttf", "NotoSansKR-Bold.otf",
-    "NotoSansKR-VF.ttf", "NotoSansKR[wght].ttf", "malgunbd.ttf", "malgun.ttf", "NanumGothicBold.ttf",
-    "NanumGothic.ttf", "AppleSDGothicNeo.ttc", "NotoSansCJK-Regular.ttc", "NotoSansKR-Regular.ttf",
-)
-
-
-def font_search_dirs() -> list[Path]:
-    """Platform font folders, found from the environment rather than fixed drive paths."""
-    from misen.typeset import font_search_dirs as _font_search_dirs
-
-    return _font_search_dirs()
-
-
-def discover_font(names=FONT_FILE_PREFERENCE, dirs: list[Path] | None = None) -> Path | None:
-    """First preferred font file in the platform font folders: direct children first, then subfolders."""
-    from misen.typeset import discover_font as _discover_font
-
-    return _discover_font(names=names, dirs=dirs)
-
-
-def resolve_font(role: str = "title_bold", rig=None) -> Path | None:
-    """Font for a typesetting role: ``typeset.font_paths`` in the rig first, then platform discovery."""
-    from misen.typeset import resolve_font as _resolve_font
-
-    return _resolve_font(role=role, rig=rig)
-
-
-def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None,
-                         preset="default_cream", badge=None, font_role=None,
-                         require_lossless: bool = True) -> dict:
-    """Typeset the cover title over a delivery master inside the central cover safe zone (2:3)."""
-    from misen.typeset import compose_poster_cover as _compose_poster_cover
-
-    return _compose_poster_cover(image_path, title, output, size=size, font_path=font_path,
-                                 preset=preset, badge=badge, font_role=font_role,
-                                 require_lossless=require_lossless)
-
-
-def _write_atomic(path: Path, data: bytes) -> None:
-    temp = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
-    try:
-        temp.write_bytes(data)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def load_engine_registry(path: Path) -> dict:
@@ -1359,7 +1263,7 @@ def engine_contract(info: dict, graph: dict) -> None:
 
 def _hashed_names(payloads) -> list[str]:
     """Server-side names ComfyClient.upload gives these PNG payloads."""
-    return ["crack_batch/" + sha256(payload).hexdigest() + ".png" for payload in payloads]
+    return ["crack_batch/" + core_io.sha256_bytes(payload) + ".png" for payload in payloads]
 
 
 async def _server_contract(client, info: dict, graph: dict, served: set[str]) -> None:
@@ -1389,7 +1293,7 @@ class ComfyClient:
             return await response.read() if binary else await response.json()
 
     async def upload(self, payload: bytes) -> str:
-        digest = sha256(payload).hexdigest()
+        digest = core_io.sha256_bytes(payload)
         if digest not in self.uploads:
             form = self.form_factory()
             form.add_field("image", payload, filename=digest + ".png", content_type="image/png")
@@ -1401,7 +1305,7 @@ class ComfyClient:
             self.uploads[digest] = "crack_batch/" + item["name"]
         return self.uploads[digest]
 
-    async def render(self, graph: dict) -> bytes:
+    async def render(self, graph: dict, *, save_node: str | None = None) -> bytes:
         queued = await self.request("POST", "/prompt", json={"prompt": graph})
         job = queued.get("prompt_id")
         if not isinstance(job, str) or not re.fullmatch(r"[\w-]+", job):
@@ -1413,7 +1317,22 @@ class ComfyClient:
                 record = rows[job]
                 if record.get("status", {}).get("status_str") == "error":
                     raise RenderFailed("ComfyUI 그래프 실행 실패. 서버 로그를 확인하세요.")
-                images = record.get("outputs", {}).get("save", {}).get("images", [])
+                outputs = record.get("outputs") or {}
+                images = None
+                if save_node is not None:
+                    images = (outputs.get(save_node) or {}).get("images")
+                else:
+                    for nid, node in graph.items():
+                        if isinstance(node, dict) and node.get("class_type") == "SaveImage":
+                            candidate = (outputs.get(nid) or {}).get("images")
+                            if candidate:
+                                images = candidate
+                                break
+                    if not images:
+                        for entry in outputs.values():
+                            if isinstance(entry, dict) and entry.get("images"):
+                                images = entry["images"]
+                                break
                 if not images:
                     raise RenderFailed("ComfyUI 그래프에서 출력 이미지가 반환되지 않았습니다.")
                 params = {key: images[0][key] for key in ("filename", "subfolder", "type")}
@@ -1424,7 +1343,7 @@ class ComfyClient:
 
 def _asset_context(asset: dict, base: Path, spec_hash: str, registry: dict) -> tuple[list[Path], str]:
     refs = _reference_files(asset, base)
-    anchor_hash = sha256(b"".join(sha256(path.read_bytes()).digest() for path in refs)).hexdigest()
+    anchor_hash = core_io.sha256_bytes(b"".join(bytes.fromhex(core_io.sha256_file(path)) for path in refs))
     tpl, _, _ = _tier_inputs(asset, registry)
     key = checkpoint_key(spec_hash, asset["asset_id"], tpl,
                          asset.get("aspect", ASPECTS.get(asset.get("kind"), "3:2")),
@@ -1439,7 +1358,7 @@ def _read_json(path: Path, default):
 def verified_state(path: Path, row: dict, receipt: dict, spec_hash: str, asset: dict) -> str:
     """pending, draft_selected, qa_pass or final_ok, from the file hash, the QA receipt and the age review."""
     aid = asset["asset_id"]
-    digest = sha256(path.read_bytes()).hexdigest()
+    digest = core_io.sha256_file(path)
     if row.get("image_sha256") != digest:
         return "pending"
     if receipt.get("spec_hash") != spec_hash or receipt.get("pixel_qa") is not True:
@@ -1456,7 +1375,7 @@ def verified_state(path: Path, row: dict, receipt: dict, spec_hash: str, asset: 
 
 
 def _save_checkpoint(path: Path, records: dict) -> None:
-    _write_atomic(path, (json.dumps(records, ensure_ascii=False, indent=2) + "\n").encode())
+    core_io.atomic_write_json(path, records, sort_keys=False)
 
 
 def batch_output_dir(plan_path: Path) -> Path:
@@ -1522,7 +1441,7 @@ async def run_batch(client: ComfyClient, plan: dict, queue: list[dict], registry
                                                   face_prompt=face["prompt"], pass_number=index + 1)
             data = await client.render(face_graph)
         final, webp = encode_webp(data)
-        _write_atomic(destination, final)
+        core_io.atomic_write_bytes(destination, final)
         entry = {"asset_id": aid, "state": "draft_selected", "image_sha256": webp["sha256"],
                  "webp_codec": webp["webp_codec"]}
         stored[key] = entry
@@ -1567,20 +1486,63 @@ def load_plan(path: Path) -> tuple[dict, Path]:
 
 
 def dry_run_graphs(plan: dict, base: Path, phase: str, registry: dict) -> dict:
-    graphs = {}
+    from misen import visual_qa
+    graphs, warnings = {}, []
     for asset in sort_batch_queue(plan["assets"], phase):
         refs, _ = _asset_context(asset, base, plan["spec_hash"], registry)
         names = _hashed_names(path.read_bytes() for path in refs[:len(asset.get("anchors", []))])
         graphs[asset["asset_id"]] = build_comfy_graph(asset, registry=registry, uploaded_anchors=names,
                                                       band_masks=_hashed_names(pipeline_band_masks(asset)))
-    return {"ok": True, "phase": phase, "graphs": graphs}
+        warnings.extend(f"{asset['asset_id']}: {m}" for m in visual_qa.pose_failure_warnings(
+            base, asset.get("template"), asset.get("pose_tag") or asset.get("pose")))
+    return {"ok": True, "phase": phase, "graphs": graphs, "warnings": warnings}
+
+def probe_comfy_server_schema(url: str, *, graphs: dict | None = None, registry: dict | None = None,
+                              fetch=None, timeout: float = 2.0) -> dict:
+    import urllib.error
+    from misen import scene_env
+    clean_url, getter, fb = check_url(url), (fetch or scene_env._get_json), ("templates_registry" if registry is not None else "offline_profile")
+    try:
+        stats = getter(clean_url.rstrip("/") + "/system_stats", timeout)
+        info = getter(clean_url.rstrip("/") + "/object_info", timeout)
+        if not isinstance(info, dict):
+            raise ValueError("invalid /object_info payload")
+    except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+        return {"online": False, "schema_ok": True, "fallback": fb, "url": clean_url, "comfyui_version": None,
+                "checked_classes": [], "errors": [], "warnings": [f"ComfyUI offline ({type(exc).__name__}); fell back to {fb}."]}
+    system = stats.get("system") if isinstance(stats, dict) and isinstance(stats.get("system"), dict) else {}
+    safe = scene_env._check_safe_flags(system.get("argv"))
+    errors: list[str] = [] if safe["ok"] else [f"forbidden ComfyUI flags: {', '.join(safe['forbidden_found'])}"]
+    checked: set[str] = set()
+    for aid, graph in (graphs or {}).items():
+        if not isinstance(graph, dict):
+            continue
+        if "style" in graph:
+            checked.add("CrackStyleEngine")
+            try:
+                engine_contract(info, graph)
+            except ComfyUnavailable as exc:
+                errors.append(f"{aid}: {exc}")
+            continue
+        for nid, node in graph.items():
+            if not isinstance(node, dict) or "class_type" not in node:
+                continue
+            checked.add(cls_name := str(node["class_type"]))
+            if not isinstance(spec := info.get(cls_name), dict):
+                errors.append(f"{aid}.{nid}: ComfyUI missing node class {cls_name}")
+            elif isinstance(req := ((spec.get("input") or {}).get("required") or {}), dict) and (
+                missing := sorted(set(req) - set((node.get("inputs") or {}).keys()))
+            ):
+                errors.append(f"{aid}.{nid} ({cls_name}): missing required inputs {missing}")
+    return {"online": True, "schema_ok": not errors, "fallback": None, "url": clean_url,
+            "comfyui_version": system.get("comfyui_version"), "safe_flags": safe,
+            "checked_classes": sorted(checked), "errors": errors, "warnings": []}
 
 
 def _emit(result: dict, out: Path | None = None) -> None:
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if out is not None:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(out, text + "\n")
     print(text)
 
 
@@ -1604,23 +1566,9 @@ def _guard(a):
         source, a.template_profile, strict=a.strict, shot_kind=a.shot_kind, steps=a.steps,
         unskipped_final_steps=a.unskipped_final_steps, models_root=a.models_root,
         template_id=a.template_id, allow_candidates=a.allow_candidates)
-    result["environment"] = _environment(a.template_profile, a.models_root)
     if a.out:
-        a.out.parent.mkdir(parents=True, exist_ok=True)
-        a.out.write_text(json.dumps(result.get("graph", result["cfg"]), ensure_ascii=False, indent=2),
-                         encoding="utf-8")
+        core_io.atomic_write_text(a.out, json.dumps(result.get("graph", result["cfg"]), ensure_ascii=False, indent=2))
     return result, 0 if result["ok"] else 1
-
-
-def _environment(template_profile, models_root=None) -> dict:
-    """Fail-soft drift report for a profile: a lookup problem becomes a warning, never an error."""
-    from misen.scene_env import environment_drift
-
-    try:
-        profile = resolve_profile(template_profile)
-        return environment_drift(profile, comfy_root=resolve_comfy_root(), models=models_roots(models_root))
-    except Exception as exc:
-        return {"status": "unknown", "warnings": [f"environment check skipped: {exc}"]}
 
 
 def _preflight(a):
@@ -1634,16 +1582,78 @@ def _preflight(a):
     return result, 0 if result["ok"] else 1
 
 
+def _ring0_fallback_registry(plan: dict) -> tuple[dict, dict]:
+    """Build a standalone Ring 0 registry from template profiles when no ComfyUI registry exists."""
+    templates: dict[str, dict] = {}
+    updated_assets: list[dict] = []
+    for asset in plan["assets"]:
+        item = dict(asset)
+        tpl = item["template"]
+        profile = resolve_profile(tpl)
+        reg_keys = [k for k in profile.get("registry_template_keys") or [] if k]
+        reg_key = reg_keys[0] if reg_keys else (template_in_profile(profile, tpl) or profile["profile_id"])
+        templates.setdefault(reg_key, {
+            "backend": profile.get("backend", "anima"),
+            "base_checkpoint": profile["base_checkpoint"],
+            "unet": profile["base_checkpoint"],
+            "trig": ", ".join(profile.get("mandatory_style_triggers") or []),
+            "neg_style": "",
+            "loras": [(entry["name"], float(entry.get("weight", 1.0))) for entry in profile.get("style_loras", [])],
+        })
+        if not item.get("pipeline"):
+            default_recipe = (profile.get("pipelines") or {}).get("default")
+            short = template_in_profile(profile, tpl)
+            if (
+                isinstance(default_recipe, dict)
+                and short in default_recipe.get("template_ids", [])
+                and not item.get("anchors")
+                and (pipeline_mode(item) != "duo" or item.get("regions"))
+            ):
+                item["pipeline"] = "default"
+        updated_assets.append(item)
+    registry = {
+        "default_clip": "qwen_3_4b.safetensors",
+        "default_clip_type": "qwen_image",
+        "default_vae": "ae.safetensors",
+        "default_snapref_adapter": "snapref_adapter.safetensors",
+        "templates": templates,
+        "speed_tiers": {
+            "Pure_10s": {"turbo": False},
+            "Master_2K_Pure": {"turbo": False},
+            "Flash_4s": {"turbo": True},
+            "Master_2K_Fast": {"turbo": True},
+        },
+        "aspect_ratios": {"2:3": {}, "3:2": {}, "16:9": {}, "1:1": {}},
+    }
+    return registry, {**plan, "assets": updated_assets}
+
+
 def _plan(a):
     plan, base = load_plan(a.plan)
-    registry = load_engine_registry(registry_path(registry=a.registry, comfy_root=a.comfy_root))
-    return dry_run_graphs(plan, base, a.phase, registry), 0
+    if a.registry is not None or resolve_comfy_root(a.comfy_root) is not None:
+        registry = load_engine_registry(registry_path(registry=a.registry, comfy_root=a.comfy_root))
+    else:
+        registry, plan = _ring0_fallback_registry(plan)
+    result = dry_run_graphs(plan, base, a.phase, registry)
+    if getattr(a, "probe_server", False):
+        probe = probe_comfy_server_schema(comfy_api_url(getattr(a, "url", None)), graphs=result["graphs"], registry=registry)
+        result["server_probe"] = probe
+        result["warnings"] = list(result.get("warnings", [])) + list(probe.get("warnings", []))
+        if probe["online"] and not probe["schema_ok"]:
+            result["ok"] = False
+            result["errors"] = probe["errors"]
+            return result, 1
+    return result, 0
 
 
 def _studio(a):
     plan, base = load_plan(a.plan)
     url = check_url(comfy_api_url(a.url))
     registry = load_engine_registry(registry_path(registry=a.registry, comfy_root=a.comfy_root))
+    dry = dry_run_graphs(plan, base, a.phase, registry)
+    probe = probe_comfy_server_schema(url, graphs=dry["graphs"], registry=registry)
+    if probe["online"] and not probe["schema_ok"]:
+        raise ComfyUnavailable("; ".join(probe["errors"]))
     queue = sort_batch_queue(plan["assets"], a.phase)
     qa_path = a.qa_receipt or batch_output_dir(a.plan) / "qa" / "reroll_queue.json"
     return asyncio.run(_run_remote(url, a.plan, plan, queue, registry, base, a.phase, a.resume, qa_path)), 0
@@ -1674,12 +1684,13 @@ def _encode_webp(a):
         return {"ok": False, "out_path": None, "error": "lossless VP8L exceeds the byte cap; nothing was written. "
                 "Lower this cut's detail and render again at full resolution.", **receipt}, 1
     out = a.out or a.input.with_suffix(".webp")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    _write_atomic(out, data)
+    core_io.atomic_write_bytes(out, data)
     return {"ok": True, "out_path": str(out), **receipt}, 0
 
 
 def _typeset(a):
+    from misen.typeset import compose_poster_cover
+
     size = None
     if a.size:
         width, _, height = a.size.lower().partition("x")
@@ -1690,6 +1701,7 @@ def _typeset(a):
         "badge": a.badge,
         "font_role": a.font_role,
         "require_lossless": not a.allow_lossy,
+        "allow_ui_overlap": getattr(a, "allow_ui_overlap", False),
     }
     if a.plan is None:
         if a.image is None or a.title is None or a.out is None:
@@ -1745,6 +1757,9 @@ def register(cli) -> None:
     plan = command("plan", "build the batch graphs for a phase without rendering", _plan, visual=False)
     plan_args(plan)
     engine_args(plan)
+    plan.add_argument("--probe-server", action="store_true",
+                      help="probe live ComfyUI /system_stats and /object_info, falling back cleanly offline")
+    plan.add_argument("--url", help="ComfyUI API URL for --probe-server (default: rig comfy.api_url)")
 
     studio = command("studio", "render a plan phase against the ComfyUI API", _studio, visual=True)
     plan_args(studio)
@@ -1779,7 +1794,7 @@ def register(cli) -> None:
     webp.add_argument("--require-lossless", action="store_true",
                       help="delivery gate: exit 1 and write nothing unless the result is lossless VP8L")
 
-    preflight = command("preflight", "check ComfyUI, the studio node, Python modules, model roots and drift",
+    preflight = command("preflight", "check ComfyUI, the studio node, Python modules and model roots",
                         _preflight, visual=False)
     preflight.add_argument("--url", help="ComfyUI API URL (default: rig comfy.api_url)")
     preflight.add_argument("--comfy-root", type=Path, help="ComfyUI instance folder (default: $COMFY_ROOT, then rig)")
@@ -1799,4 +1814,6 @@ def register(cli) -> None:
                          help="override the preset font role")
     typeset.add_argument("--allow-lossy", action="store_true",
                          help="allow lossy VP8 fallback when lossless VP8L exceeds the WebP byte cap")
+    typeset.add_argument("--allow-ui-overlap", action="store_true",
+                         help="allow title/badge intrusion into the right-17%% mobile UI overlay zone")
     plan_args(typeset, required=False)

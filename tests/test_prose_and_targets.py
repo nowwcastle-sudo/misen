@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.base import MisenTestCase
 
-from misen import gate, rig as rigmod
+from misen import project_state, rig as rigmod
 from misen import prose_lint as pl
 from misen.targets import crack, novel
 
@@ -125,10 +127,18 @@ class GenreTierTests(MisenTestCase):
 
     def test_four_corner_vector_floor_follows_the_genre(self) -> None:
         cards = thin_cards(self.example, ("exploit",))
-        self.assertFalse(self.lint(cards, "thriller")["ok"])
-        self.assertFalse(self.lint(cards, "romance")["ok"])
+        thriller = self.lint(cards, "thriller")
+        self.assertFalse(thriller["ok"])
+        self.assertEqual((gate_row(thriller, "M1.four_corner_coverage")["status"],
+                          gate_row(thriller, "M1.four_corner_coverage")["tag"]), ("WARN", "ADVISOR"))
+        romance = self.lint(cards, "romance")
+        self.assertTrue(romance["ok"], romance["s1_issues"])
+        self.assertEqual((gate_row(romance, "M1.four_corner_coverage")["status"],
+                          gate_row(romance, "M1.four_corner_coverage")["tag"]), ("WARN", "ADVISOR"))
+        self.assertEqual(gate_row(romance, "M1.four_corner_target")["status"], "WARN")
         report = self.lint(cards, "literary")
         self.assertTrue(report["ok"], report["s1_issues"])
+        self.assertEqual(gate_row(report, "M1.four_corner_coverage")["status"], "PASS")
         self.assertEqual(gate_row(report, "M1.four_corner_target")["status"], "WARN")
 
     def test_everyday_goal_license_is_a_genre_choice(self) -> None:
@@ -314,21 +324,22 @@ class NovelTargetTests(ExampleMixin, MisenTestCase):
 
     def test_compile_from_ledger_objects_checks_the_hash(self) -> None:
         root, example = self.stage_example()
+        project_state.init_project(root, "lighthouse")
         objects = []
         for sid, body in scene_bodies(example).items():
             path = root / "objects" / f"{sid}.md"
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(body.encode("utf-8"))
+            project_state.approve_beat(root, sid, "prose", path)
             objects.append({"beat_id": sid, "kind": "prose", "object_path": str(path),
                             "sha256": rigmod.sha256_bytes(body.encode("utf-8"))})
-        with mock.patch.object(gate, "ledger_objects", return_value=objects):
-            texts = novel.approved_scene_texts(root)
-            report, markdown = novel.compile_novel(example["scene_cards"], texts, "책")
-            self.assertTrue(report["ok"])
-            self.assertEqual(report["scenes"][0]["source"], "ledger")
-            Path(objects[0]["object_path"]).write_bytes(b"tampered")
-            with self.assertRaises(novel.LedgerMismatch):
-                novel.approved_scene_texts(root)
+        texts = novel.approved_scene_texts(root)
+        report, markdown = novel.compile_novel(example["scene_cards"], texts, "책")
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["scenes"][0]["source"], "ledger")
+        Path(objects[0]["object_path"]).write_bytes(b"tampered")
+        with self.assertRaises(novel.LedgerMismatch):
+            novel.approved_scene_texts(root)
 
 
 class CompileCheckTests(ExampleMixin, MisenTestCase):
@@ -530,28 +541,82 @@ class WorkSpecTests(ExampleMixin, MisenTestCase):
         self.assertEqual(spec["provenance"]["crack_package_sha256"], crack.canonical_sha256(example["crack_package"]))
         self.assertEqual(spec["provenance"]["compiled_scene_ids"], ["S01", "S02"])
 
-    def test_compat_flag_only_changes_the_schema_marker(self) -> None:
-        root, example = self.stage_example()
-        self.assertEqual(self.export(root, out="clean.json")[0], 0)
-        self.assertEqual(self.export(root, "--compat-v5", out="compat.json")[0], 0)
-        clean = json.loads((root / "clean.json").read_text(encoding="utf-8"))
-        compat = json.loads((root / "compat.json").read_text(encoding="utf-8"))
-        self.assertEqual(compat["schema_version"], "5.0")
-        self.assertEqual({**compat, "schema_version": "work_spec/1"}, clean)
-
-    def test_preflight_reads_both_schema_markers(self) -> None:
+    def test_preflight_validates_work_spec_v1(self) -> None:
         root, _ = self.stage_example()
         self.export(root, out="clean.json")
-        self.export(root, "--compat-v5", out="compat.json")
-        for name in ("clean.json", "compat.json"):
-            with self.subTest(spec=name):
-                code, report = self.run_cli_json("crack", "preflight", "--spec", str(root / name), "--strict-prose")
-                self.assertEqual(code, 0, report)
-                self.assertTrue(report["ok"])
-                self.assertEqual(report["metrics"]["target"], "남성향")
-                self.assertEqual(report["metrics"]["asset_count"], 2)
-                self.assertEqual(report["metrics"]["prose_humanize_report"]["label"], "spec_prose")
-        self.assertEqual(crack.SPEC_SCHEMA_ALIASES, {"5.0": "work_spec/1"})
+        code, report = self.run_cli_json("crack", "preflight", "--spec", str(root / "clean.json"), "--strict-prose")
+        self.assertEqual(code, 0, report)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["metrics"]["target"], "남성향")
+        self.assertEqual(report["metrics"]["asset_count"], 2)
+        self.assertEqual(report["metrics"]["prose_humanize_report"]["label"], "spec_prose")
+
+    def test_resolve_spec_blocks_traversal_anchors_and_escaping_symlinks(self) -> None:
+        root, example = self.stage_example()
+        (self.tmp / "secret.txt").write_text("기밀 원고\n", encoding="utf-8")
+        for bad_rel in ("../secret.txt", str((self.tmp / "secret.txt").resolve()), "/etc/passwd", "C" + ":\\secret.txt"):
+            with self.subTest(bad_rel=bad_rel):
+                spec = copy.deepcopy(example["work_spec"])
+                spec["custom_template_file"] = bad_rel
+                with self.assertRaises(ValueError):
+                    crack.resolve_spec(spec, root)
+                spec_p = copy.deepcopy(example["work_spec"])
+                spec_p["start_settings"][0]["prologue_file"] = bad_rel
+                with self.assertRaises(ValueError):
+                    crack.resolve_spec(spec_p, root)
+
+        link_path = root / "escape.txt"
+        try:
+            os.symlink(self.tmp / "secret.txt", link_path)
+            symlink_created = True
+        except (OSError, NotImplementedError):
+            symlink_created = False
+        if symlink_created:
+            spec = copy.deepcopy(example["work_spec"])
+            spec["custom_template_file"] = "escape.txt"
+            with self.assertRaisesRegex(ValueError, "symlink|escapes"):
+                crack.resolve_spec(spec, root)
+
+    def test_ending_simulation_worst_case_completes_under_50ms(self) -> None:
+        stats = {
+            "s1": {"id": "s1", "min": 0, "max": 100, "default": 50,
+                   "delta_guide": {"a": [-2, 0, 2], "b": [1, -1, 3]}},
+            "s2": {"id": "s2", "min": 0, "max": 100, "default": 50,
+                   "delta_guide": {"a": [2, 0, -2], "b": [-1, 1, -3]}},
+            "s3": {"id": "s3", "min": 0, "max": 100, "default": 10,
+                   "delta_guide": {"a": [-1, 2, 1], "b": [0, -2, 3]}},
+            "s4": {"id": "s4", "min": 0, "max": 100, "default": 20,
+                   "delta_guide": {"a": [1, -1, 2], "b": [-2, 1, 0]}},
+            "s5": {"id": "s5", "min": 0, "max": 100, "default": 0,
+                   "delta_guide": {"a": [1, 2, 3], "b": [-1, 0, 2]}},
+            "s6": {"id": "s6", "min": 0, "max": 100, "default": 30,
+                   "delta_guide": {"a": [-3, 1, 2], "b": [2, -1, 1]}},
+        }
+        endings = {
+            "e_reach": {"id": "e_reach", "rarity": "N", "min_turn": 10, "logic": "AND",
+                        "conditions": [{"stat_id": "s5", "op": ">=", "value": 10}],
+                        "trigger_prompt": "reach", "epilogue": "ok"},
+            "e_unreach": {"id": "e_unreach", "rarity": "SSR", "min_turn": 10, "logic": "AND",
+                          "conditions": [
+                              {"stat_id": "s1", "op": ">=", "value": 80},
+                              {"stat_id": "s2", "op": ">=", "value": 80},
+                          ],
+                          "trigger_prompt": "unreach", "epilogue": "no"},
+        }
+        stat_ids = ["s1", "s2", "s3", "s4", "s5", "s6"]
+        starts = [
+            {"id": f"st{i}", "stat_ids": stat_ids, "ending_ids": ["e_reach", "e_unreach"]}
+            for i in range(3)
+        ]
+        errors: list[str] = []
+        warnings: list[str] = []
+        t0 = time.perf_counter()
+        res = crack._ending_simulation(starts, stats, endings, 1000, errors, warnings)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0, f"_ending_simulation took {elapsed_ms:.2f}ms")
+        self.assertEqual(errors, [])
+        self.assertIsNone(res["st0"]["endings"]["e_unreach"]["p50"])
+        self.assertEqual(res["st0"]["endings"]["e_unreach"]["reach_rate"], 0.0)
 
     def test_unknown_schema_is_an_input_error(self) -> None:
         root, example = self.stage_example()

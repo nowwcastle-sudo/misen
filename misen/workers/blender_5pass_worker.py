@@ -302,7 +302,6 @@ def build_props(created):
             bm = new_bmesh()
             build_parts(bm, cls, dims)
             if JOB.get("anchor_projection") and prop.get("project_anchor", True):
-                # Per-vertex projected UVs interpolate affinely; denser faces keep the anchor image straight.
                 bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=2, use_grid_fill=True)
             root = mesh_object(oid, bm)
             meshes = [root]

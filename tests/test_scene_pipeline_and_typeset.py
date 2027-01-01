@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -32,6 +33,7 @@ AREA_PROFILE = copy.deepcopy(rig.read_resource_json("profiles", "templates", "an
 AREA_PROFILE.update(
     profile_id="y1_unmerged_family",
     template_ids=["Y1"],
+    registry_template_keys=[],
     verified_capabilities=["anima_dual_prompt", "snap_ref_1p_pass1", "regional_2p_set_area"],
     pipelines={
         "area_2p": {
@@ -343,6 +345,21 @@ class SceneEnvSafetyTests(MisenTestCase):
                 self.assertEqual(data, {"ok": True})
                 build_mock.assert_called_once()
 
+    def test_get_json_blocks_file_and_non_http_schemes(self):
+        for bad_url in (
+            "file:///etc/passwd",
+            "file://localhost/" + "C" + ":/Windows/win.ini",
+            "ftp://127.0.0.1/file",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8188/a b",
+            "",
+        ):
+            with self.subTest(url=bad_url), unittest.mock.patch.object(
+                scene_env.urllib.request, "urlopen", side_effect=AssertionError("must not open blocked URL")
+            ):
+                with self.assertRaises(ValueError):
+                    scene_env._get_json(bad_url, 1.0)
+
 
 class TypesetStdlibTests(MisenTestCase):
     def test_presets_and_badge_glyph_fallback(self):
@@ -376,13 +393,13 @@ class TypesetPixelTests(MisenTestCase):
     def test_refuses_overwriting_master(self):
         master = self._master()
         with self.assertRaisesRegex(ValueError, "덮어쓸 수 없습니다"):
-            studio_graph.compose_poster_cover(master, "Title", master)
+            typeset.compose_poster_cover(master, "Title", master)
 
     def test_presets_badge_and_font_role_delegate_cleanly(self):
         master = self._master()
         out = self.tmp / "pop.png"
         with unittest.mock.patch.object(typeset, "_font_renders_glyph", return_value=False):
-            receipt = studio_graph.compose_poster_cover(
+            receipt = typeset.compose_poster_cover(
                 master, "Title", out, preset="playful_pop", badge="EP1 · NEW", font_role="title_heavy"
             )
         self.assertTrue(receipt["ok"])
@@ -390,6 +407,22 @@ class TypesetPixelTests(MisenTestCase):
         self.assertEqual(receipt["font_role"], "title_heavy")
         self.assertEqual(receipt["badge"], "EP1 | NEW")
         self.assertTrue(out.is_file())
+
+    def test_gradient_compositing_accuracy_and_speed_on_2k_poster(self):
+        import numpy as np
+        from PIL import Image
+
+        master = self._master("2k.png", size=(1000, 1500), color=(180, 180, 180))
+        out = self.tmp / "2k_poster.png"
+        t0 = time.perf_counter()
+        receipt = typeset.compose_poster_cover(master, "Poster", out)
+        elapsed = time.perf_counter() - t0
+        self.assertTrue(receipt["ok"])
+        self.assertLess(elapsed, 2.0)
+        with Image.open(out) as im:
+            arr = np.asarray(im.convert("RGB"))
+        self.assertTrue((arr[100, :, :] == 180).all())
+        self.assertLess(int(arr[1495, 10, 0]), 40)
 
     def test_webp_lossless_enforcement_and_allow_lossy_opt_out(self):
         master = self._master()

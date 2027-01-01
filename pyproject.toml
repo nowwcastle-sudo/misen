@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "misen"
 dynamic = ["version"]
-description = "Mise-en-scene studio: contract-gated prose and scene art production with blind judging and a hash-chained ledger."
+description = "Mise-en-scene studio: Korean prose craft, interactive story-chat compilation, canon vault, and scene art production."
 requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = []
-keywords = ["fiction", "prose", "scene", "gate", "ledger"]
+keywords = ["fiction", "prose", "scene", "canon", "story-chat"]
 classifiers = [
   "Private :: Do Not Upload",
   "Programming Language :: Python :: 3",

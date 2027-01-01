@@ -6,14 +6,17 @@ Pillow and numpy are imported inside the functions that need them.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
+import os
 import re
 import struct
 import unicodedata
-from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
+
+from misen import core_io, project_state
 
 RATIOS = {"cover": (2 / 3, "2:3 표지"), "card": (3 / 2, "3:2 감정카드"), "banner": (16 / 9, "16:9 배너"),
           "ending": (1005 / 1490, "엔딩카드"), "banner3": (3.0, "3:1 배너"), "square": (1.0, "1:1")}
@@ -37,12 +40,132 @@ HAND_EDGE_MIN_PX, HAND_FRAME_HEIGHT_MIN = 18, 0.08
 SHOULDER_FACE_MIN, FORESHORTEN_DIFF_MAX = 1.15, 0.56
 GATE_1A_EXIT_PENDING = 3
 HOLISTIC_FIELDS = ("cut_id", "verdict", "summary", "blockers", "minors")
-JUDGE_PROVENANCE = "gate-spawned"
 
 CALIPER_LONG_EDGE_MAX = 1568
 CALIPER_TILE_OVERLAP = 0.1
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
-SHEET_NAME_RE = re.compile(r"(?:body|detail|hand_detail)_sheet_\d+\.jpg")
+SHEET_NAME_RE = re.compile(r"(?:body|detail|hand_detail)_sheet_\d+\.jpg|lightbox_grid\.jpg")
+AGENT_ENV_KEYS = ("ANTIGRAVITY_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "MISEN_AGENT_SESSION")
+SAFE_POSE_ALTERNATIVES: dict[str, str] = {
+    "folded_arms": "one hand on hip, other arm lowered",
+    "both_hands_prop": "one hand supporting prop from underneath, other hand lowered",
+    "sweeping_hair": "hand resting near collarbone, clear of hair strands",
+    "pointing_finger": "open palm or relaxed gathered gesture",
+    "five_finger_wrap": "support prop from behind or below with fewer exposed knuckle edges",
+    "lower_edge_feet": "crop above knee or use 62/38 upper/lower framing",
+}
+POSE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("folded_arms", re.compile(r"\b(?:folded|crossed)\s+arms\b|팔짱", re.I)),
+    ("both_hands_prop", re.compile(r"\bboth\s+hands\b|두\s*손으로|양손으로", re.I)),
+    ("sweeping_hair", re.compile(r"\bsweeping\s+hair\b|머리(?:카락|칼)?을?\s*쓸어", re.I)),
+    ("pointing_finger", re.compile(r"\bpointing\b|손가락으로\s*가리", re.I)),
+    ("five_finger_wrap", re.compile(r"\bwrapping\b.*\bfingers\b|다섯\s*손가락으로\s*감", re.I)),
+    ("lower_edge_feet", re.compile(r"\btoes?\b.*\b(?:edge|border)\b|발끝.*하단", re.I)),
+)
+
+
+def normalize_pose_tag(pose: str | None) -> str:
+    if not (text := (pose or "").strip()):
+        return ""
+    for tag, pattern in POSE_PATTERNS:
+        if pattern.search(text):
+            return tag
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", text.lower()).strip("_")[:40]
+
+def pose_failure_warnings(project_dir: Path | str | None, template_id: str | None, pose: str | None) -> list[str]:
+    if not (ptag := normalize_pose_tag(pose)) or not (records := project_state.read_telemetry(project_dir)):
+        return []
+    tpl_norm = re.sub(r"\s+", "_", (template_id or "").strip()).upper()
+    trials = rejects = 0
+    for rec in records:
+        if rec.get("event") != "scene_qa" or rec.get("pose_tag") != ptag:
+            continue
+        rec_tpl = str(rec.get("template_id") or "").upper()
+        if tpl_norm and rec_tpl and rec_tpl != tpl_norm and not tpl_norm.startswith(rec_tpl) and not rec_tpl.startswith(tpl_norm):
+            continue
+        if (verdict := rec.get("verdict")) in ("PASS", "REJECT"):
+            trials += 1
+            rejects += verdict == "REJECT"
+    rate = (rejects + 1) / (trials + 4)
+    if rejects >= 3 and rate > 0.35:
+        alt = SAFE_POSE_ALTERNATIVES.get(ptag, "one hand resting out of frame or supporting prop from underneath")
+        return [f"pose defect memory: ({template_id or 'any'}, {ptag}) rejected {rejects}/{trials} times "
+                f"(Laplace failure rate {rate:.2f} > 0.35). Safer alternative: {alt}."]
+    return []
+
+def _owner_hmac_digest(key: bytes, cut_id: str, verdict: str, summary: str, blockers: list, minors: list, submission_sha256: str) -> str:
+    payload = {"cut_id": cut_id, "verdict": verdict, "summary": summary, "blockers": blockers, "minors": minors, "submission_sha256": submission_sha256}
+    return "hmac-sha256:" + hmac.new(key, core_io.canonical_json(payload).encode("utf-8"), hashlib.sha256).hexdigest()
+
+def _resolve_owner_key(project_dir: Path | str | None, *, create: bool, strict_project: bool) -> bytes | None:
+    if (env_secret := os.environ.get("MISEN_OWNER_SECRET", "").strip()) and len(env_secret) >= 16:
+        return env_secret.encode("utf-8")
+    if (pkey := project_state.owner_verdict_key(project_dir, create=create)) is not None:
+        return pkey
+    if strict_project:
+        return None
+    import secrets
+    import tempfile
+    kfile = Path(tempfile.gettempdir()) / "misen-standalone-owner.key"
+    if kfile.is_file() and len(raw := kfile.read_text(encoding="utf-8").strip()) >= 32:
+        return raw.encode("ascii", "replace")
+    if not create:
+        return None
+    tok = secrets.token_hex(32)
+    core_io.atomic_write_text(kfile, tok + "\n")
+    return tok.encode("ascii")
+
+def stamp_owner_verdict(image_path: Path | str, *, verdict: str, summary: str, cut_id: str | None = None,
+                        blockers: list | None = None, minors: list | None = None, project_dir: Path | str | None = None) -> dict:
+    if any(os.environ.get(k) for k in AGENT_ENV_KEYS):
+        raise PermissionError("record-owner-verdict is strictly owner-only and cannot run inside an agent session")
+    if not (img := Path(image_path)).is_file():
+        raise ValueError(f"이미지 파일 없음: {img}")
+    if (decision := verdict.strip().upper()) not in ("PASS", "REJECT"):
+        raise ValueError("verdict는 PASS 또는 REJECT여야 합니다.")
+    if not str(summary).strip():
+        raise ValueError("summary에 판정 사유가 필요합니다.")
+    cid, blk, mnr, img_sha = cut_id or img.stem, list(blockers or []), list(minors or []), core_io.sha256_file(img)
+    target_dir = project_dir or img.parent
+    has_proj = project_state.find_project_root(target_dir) is not None
+    key = _resolve_owner_key(target_dir, create=True, strict_project=has_proj)
+    if key is None:
+        raise ValueError("소유자 서명 키를 생성하거나 읽을 수 없습니다.")
+    stamp = _owner_hmac_digest(key, cid, decision, summary, blk, mnr, img_sha)
+    return {"cut_id": cid, "verdict": decision, "summary": summary, "blockers": blk, "minors": mnr,
+            "author": "owner", "submission_sha256": img_sha, "owner_stamp": stamp}
+
+def build_coordinate_grid_overlay(image_path: Path | str, out_path: Path | str | None = None, *, grid: int = 10, max_long_edge: int = 1200) -> Path:
+    from PIL import Image, ImageDraw
+    src = Path(image_path)
+    target = Path(out_path) if out_path else src.parent / "qa" / "lightbox_grid.jpg"
+    with Image.open(src) as im:
+        rgb = im.convert("RGB")
+        orig_w, orig_h = rgb.size
+        scale = min(1.0, max_long_edge / max(orig_w, orig_h))
+        gw, gh = max(1, round(orig_w * scale)), max(1, round(orig_h * scale))
+        canvas = rgb.resize((gw, gh), Image.Resampling.LANCZOS) if scale < 1.0 else rgb.copy()
+    draw, font = ImageDraw.Draw(canvas), _sheet_font(max(12, min(gw, gh) // 45))
+    for i in range(grid + 1):
+        gx, gy = min(gw - 1, round(i * gw / grid)), min(gh - 1, round(i * gh / grid))
+        for coords in ([(gx, 0), (gx, gh - 1)], [(0, gy), (gw - 1, gy)]):
+            draw.line(coords, fill="#0b1018", width=3)
+            draw.line(coords, fill="#00e5ff", width=1)
+        if i < grid:
+            lx, ly = min(gw - 52, gx + 3), min(gh - 20, gy + 3)
+            draw.rectangle([lx - 1, 2, lx + 50, 18], fill="#0b1018")
+            draw.text((lx, 2), f"x={round(i * orig_w / grid)}", fill="#ffd54f", font=font)
+            if i > 0:
+                draw.rectangle([2, ly - 1, 56, ly + 16], fill="#0b1018")
+                draw.text((3, ly), f"y={round(i * orig_h / grid)}", fill="#ffd54f", font=font)
+    for r in range(grid):
+        for c in range(grid):
+            cx, cy = round((c + 0.5) * gw / grid) - 12, round((r + 0.5) * gh / grid) - 7
+            draw.text((cx + 1, cy + 1), f"{c},{r}", fill="#000000", font=font)
+            draw.text((cx, cy), f"{c},{r}", fill="#ffffff", font=font)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(target, format="JPEG", quality=90, subsampling=0)
+    return target
 
 
 def have_pixel_libs() -> bool:
@@ -325,7 +448,7 @@ def _sheet_font(size: int = 20):
     from PIL import ImageFont
 
     try:
-        from misen.studio_graph import resolve_font
+        from misen.typeset import resolve_font
 
         path = resolve_font("title_bold")
         if path is not None:
@@ -465,7 +588,7 @@ def inspect_batch(directory: Path, plan: dict, *, geometry_only: bool = False, r
                     path, kind=qa_kind, require_2k=require_2k, require_8k=require_8k,
                     min_long_edge=min_long_edge, geometry_only=geometry_only, _ref_features=ref_features,
                     fixed_gate=fixed_gate)
-                digest = sha256(path.read_bytes()).hexdigest()
+                digest = core_io.sha256_file(path)
                 if not geometry_only:
                     available.append((asset, path))
                     if kind in {"cover", "ending"} or asset.get("tier") in (3, "tier3") or age_gate:
@@ -537,22 +660,17 @@ def inspect_batch(directory: Path, plan: dict, *, geometry_only: bool = False, r
                 "min_edge_ratio": min(x["edge_density_ratio"] for x in rows),
                 "max_edge_ratio": max(x["edge_density_ratio"] for x in rows),
             }
-    temporary = output / f".reroll_queue-{uuid4().hex}.tmp"
-    try:
-        temporary.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(prior_path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    core_io.atomic_write_text(prior_path, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return report
 
 
-def _box_mean(values, radius: int):
+def box_mean(values, radius: int):
     import numpy as np
 
+    out = np.asarray(values, dtype=np.float64)
     if radius <= 0:
-        return values
+        return out
     size = 2 * radius + 1
-    out = values
     for axis in (0, 1):
         pad = [(radius, radius) if a == axis else (0, 0) for a in (0, 1)]
         c = np.cumsum(np.pad(out, pad, mode="edge"), axis=axis)
@@ -560,6 +678,9 @@ def _box_mean(values, radius: int):
         n = c.shape[axis]
         out = (np.take(c, range(size, n), axis=axis) - np.take(c, range(0, n - size), axis=axis)) / size
     return out
+
+
+_box_mean = box_mean
 
 
 def compute_flat_region_noise(gray_arr, patch_size: int = FLAT_PATCH_PX, flat_percentile: float = FLAT_PERCENTILE) -> dict:
@@ -577,7 +698,7 @@ def compute_flat_region_noise(gray_arr, patch_size: int = FLAT_PATCH_PX, flat_pe
     if g.max() <= 1.0 + 1e-9:
         g = g * 255.0
     ps = int(patch_size) if min(g.shape) >= 2 * int(patch_size) else max(8, min(g.shape) // 4)
-    low = _box_mean(g, 2)
+    low = box_mean(g, 2)
     grad = np.zeros_like(low)
     grad[:, :-1] += np.abs(np.diff(low, axis=1))
     grad[:-1, :] += np.abs(np.diff(low, axis=0))
@@ -691,9 +812,9 @@ def inspect_image_relative(image_path, baseline_profile: dict, *, kind: str = "s
 
 
 def build_local_360px_lightbox_html(items, out_html_path, *, title: str = "360px Mobile & 2K Loupe QA",
-                                    embed: bool = True) -> Path:
-    """Single-file HTML: every image at 360px width, a right-17% (x >= 299px) UI mask toggle, a 1:1 loupe on click
-    and QA badges. No external resources."""
+                                    embed: bool = False) -> Path:
+    """HTML QA sheet: every image at 360px width, a right-17% (x >= 299px) UI mask toggle, a 1:1 loupe on click
+    and QA badges. Defaults to relative file links (pass ``embed=True`` for base64 data URIs)."""
     import base64
     import os
     from html import escape
@@ -754,9 +875,7 @@ loupe.onclick=()=>{{loupe.style.display='none';}};
 document.addEventListener('keydown',e=>{{if(e.key==='Escape')loupe.style.display='none';}});
 </script></body></html>
 """
-    out_html_path.parent.mkdir(parents=True, exist_ok=True)
-    out_html_path.write_text(html, encoding="utf-8")
-    return out_html_path
+    return core_io.atomic_write_text(out_html_path, html)
 
 
 def judge_rubric() -> dict:
@@ -836,30 +955,21 @@ def check_anatomy_boxes(boxes: dict, width: int, height: int) -> dict:
 
 
 def check_holistic_verdict(verdict, cut_id: str, rubric: dict | None = None,
-                           image_sha256: str | None = None) -> dict:
-    """Validate a holistic verdict for one cut and say who produced it.
-
-    A ``misen judge run --out`` report (``provenance: gate-spawned``) counts when it judged these exact bytes.
-    A hand-written verdict in the same schema counts only with ``author: owner``; any other author, or none,
-    turns a PASS into ``owner_review``: the cut waits for the owner or a judge run instead of passing.
-    """
+                           image_sha256: str | None = None, *, project_dir: Path | str | None = None,
+                           require_owner_stamp: bool = False) -> dict:
+    """Validate a holistic verdict for one cut and verify cryptographic owner provenance when stamped or in a project."""
     rubric = rubric or judge_rubric()
     if not isinstance(verdict, dict):
         return {"status": "fail", "errors": ["holistic verdict는 JSON 객체여야 합니다."]}
     errors = []
-    if verdict.get("provenance") == JUDGE_PROVENANCE:
-        provenance, author = "judge_run", "misen judge run"
-        missing = [key for key in ("verdict", "blockers", "minors", "submission_sha256") if key not in verdict]
-        if image_sha256 and verdict.get("submission_sha256") not in (None, image_sha256):
-            errors.append("judge run 판정이 이 이미지와 다른 바이트를 심사했습니다(submission_sha256 불일치).")
-        summary = verdict.get("summary") or " ".join(str(s) for s in verdict.get("summaries") or [])
-    else:
-        author = str(verdict.get("author") or "unrecorded")
-        provenance = "owner" if author == "owner" else "hand_written"
-        missing = [key for key in HOLISTIC_FIELDS if key not in verdict]
-        if verdict.get("cut_id") != cut_id:
-            errors.append(f"holistic verdict가 다른 컷({verdict.get('cut_id')!r})의 판정입니다(기대 {cut_id!r}).")
-        summary = verdict.get("summary", "")
+    author = str(verdict.get("author") or "unrecorded")
+    provenance = "owner" if author == "owner" else "hand_written"
+    missing = [key for key in HOLISTIC_FIELDS if key not in verdict]
+    if verdict.get("cut_id") != cut_id:
+        errors.append(f"holistic verdict가 다른 컷({verdict.get('cut_id')!r})의 판정입니다(기대 {cut_id!r}).")
+    if image_sha256 and verdict.get("submission_sha256") not in (None, image_sha256):
+        errors.append("holistic verdict가 이 이미지와 다른 바이트를 심사했습니다(submission_sha256 불일치).")
+    summary = verdict.get("summary", "")
     if missing:
         errors.append(f"holistic verdict 필드 누락 {missing}.")
     blockers = verdict.get("blockers") if isinstance(verdict.get("blockers"), list) else []
@@ -874,21 +984,36 @@ def check_holistic_verdict(verdict, cut_id: str, rubric: dict | None = None,
         errors.append(f"holistic REJECT: {detail or 'BLOCKER 상세 없음'}.")
     if not str(summary).strip():
         errors.append("holistic verdict summary에 판정 사유가 필요합니다.")
+
+    stamp = verdict.get("owner_stamp")
+    has_project = project_state.find_project_root(project_dir) is not None if project_dir is not None else False
+    strict_key = has_project or require_owner_stamp
+    if author == "owner" and not errors:
+        if stamp is not None:
+            sub_sha = image_sha256 or str(verdict.get("submission_sha256") or "")
+            key = _resolve_owner_key(project_dir, create=False, strict_project=strict_key)
+            minors = verdict.get("minors") if isinstance(verdict.get("minors"), list) else []
+            if key is None:
+                errors.append("holistic verdict owner_stamp 검증 실패: 프로젝트 소유자 서명 키(.misen/owner_verdict.key)가 없습니다(위조 의심).")
+            else:
+                expected = _owner_hmac_digest(key, cut_id, str(decision), str(summary), blockers, minors, sub_sha)
+                if not sub_sha or not hmac.compare_digest(str(stamp), expected):
+                    errors.append("holistic verdict owner_stamp 서명 불일치(위조 또는 이미지 변경).")
+        elif strict_key:
+            provenance = "hand_written"
+
     status = "fail" if errors else "owner_review" if provenance == "hand_written" else "pass"
     return {"status": status, "errors": errors, "verdict": decision, "provenance": provenance, "author": author,
-            "blocker_count": len(blockers),
+            "stamped": bool(stamp and not errors), "blocker_count": len(blockers),
             "minor_count": len(verdict["minors"]) if isinstance(verdict.get("minors"), list) else 0}
 
 
 def run_gate_1a(image: Path, *, kind: str = "card", baseline: dict | None = None, anatomy: dict | None = None,
                 holistic: dict | None = None, strict: bool = False, require_2k: bool = False,
                 require_8k: bool = False, min_long_edge: int | None = None, fixed_gate: bool = False,
-                webp_delivery: bool = False, defer_holistic: bool = False) -> dict:
-    """Gate 1A in one call. status: pass | fail (a defect) | pending (evidence missing, not a defect).
-
-    pending means one of: Stage-0 baseline, measured hand/face boxes, holistic verdict. It never counts as pass.
-    ``defer_holistic`` leaves the semantic verdict to the blind judge (Plane 2) and omits it from the evidence list.
-    """
+                webp_delivery: bool = False, defer_holistic: bool = False,
+                require_owner_stamp: bool = False) -> dict:
+    """Gate 1A in one call. status: pass | fail (a defect) | pending (evidence missing, not a defect)."""
     image = Path(image)
     if not image.is_file():
         raise ValueError(f"이미지 파일 없음: {image}")
@@ -918,19 +1043,18 @@ def run_gate_1a(image: Path, *, kind: str = "card", baseline: dict | None = None
         if holistic is None:
             res["holistic"] = {
                 "status": "pending", **rubric,
-                "next_command": "python -m misen judge run --project <dir> --submission <sha256 of the frozen image> --out <report.json>",
-                "manual_alternative": "소유자가 직접 1:1로 본 판정만 같은 스키마에 author: owner를 붙여 "
+                "manual_alternative": "소유자가 직접 1:1로 본 판정은 `misen scene record-owner-verdict`로 서명해 "
                                       "--holistic-verdict로 넘긴다. 에이전트가 쓴 판정은 owner_review로 멈춘다."}
-            pending.append("전체 의미 판정 없음: judge run --out 보고서나 소유자 판정(author: owner)을 --holistic-verdict로.")
+            pending.append("전체 의미 판정 없음: 소유자 판정(record-owner-verdict)을 --holistic-verdict로.")
         else:
-            res["holistic"] = check_holistic_verdict(holistic, image.stem, rubric,
-                                                     image_sha256=sha256(image.read_bytes()).hexdigest())
+            res["holistic"] = check_holistic_verdict(
+                holistic, image.stem, rubric, image_sha256=core_io.sha256_file(image),
+                project_dir=image.parent, require_owner_stamp=require_owner_stamp,
+            )
             errors.extend(res["holistic"]["errors"])
             if res["holistic"]["status"] == "owner_review":
-                res["holistic"]["next_command"] = ("python -m misen judge run --project <dir> "
-                                                   "--submission <sha256 of the frozen image> --out <report.json>")
-                pending.append(f"holistic PASS 작성자 {res['holistic']['author']!r}: misen judge run 결과가 아니므로 "
-                               "소유자 검토나 judge run 보고서가 필요합니다(owner_review).")
+                pending.append(f"holistic PASS 작성자 {res['holistic']['author']!r}: "
+                               "소유자 서명 판정(misen scene record-owner-verdict)이 필요합니다(owner_review).")
     status = "fail" if errors or (strict and warnings) else "pending" if pending else "pass"
     ok = status != "fail" if defer_holistic else status == "pass"
     res.update(ok=ok, errors=errors, warnings=warnings,
@@ -1046,15 +1170,37 @@ def _cmd_qa(args) -> int:
     try:
         if args.calibrate:
             res = {"ok": True, "warnings": [], "baseline": calibrate_stage0_distribution(args.calibrate)}
+            grid_target = getattr(args, "grid_out", None) or (Path(args.out).parent / "lightbox_grid.jpg" if args.out else None)
+            if grid_target and have_pixel_libs():
+                res["lightbox_grid"] = str(build_coordinate_grid_overlay(args.calibrate[0], grid_target))
         else:
+            holistic_data = _load_json(args.holistic_verdict)
             if args.gate_1a:
                 if args.image is None or args.geometry_only:
                     raise ValueError("--gate-1a는 --image 한 장의 픽셀 검사다(배치는 컷마다 반복, --geometry-only 불가).")
                 res = run_gate_1a(args.image, kind=args.kind, baseline=_load_json(args.relative_baseline),
-                                  anatomy=_load_json(args.anatomy_boxes), holistic=_load_json(args.holistic_verdict),
+                                  anatomy=_load_json(args.anatomy_boxes), holistic=holistic_data,
                                   strict=args.strict, require_2k=args.require_2k, require_8k=args.require_8k,
-                                  min_long_edge=args.min_long_edge, fixed_gate=args.fixed_gate)
+                                  min_long_edge=args.min_long_edge, fixed_gate=args.fixed_gate,
+                                  require_owner_stamp=getattr(args, "require_owner_stamp", False))
                 args.lightbox_out = args.lightbox_out or args.image.parent / "qa" / f"{args.image.stem}_gate_1a_360.html"
+                grid_target = getattr(args, "grid_out", None) or args.lightbox_out.parent / "lightbox_grid.jpg"
+                res["lightbox_grid"] = str(build_coordinate_grid_overlay(args.image, grid_target))
+                if isinstance(holistic_data, dict) and res.get("holistic", {}).get("stamped") is True and holistic_data.get("verdict") in ("PASS", "REJECT"):
+                    blks = [str(b.get("category")) for b in (holistic_data.get("blockers") or []) if isinstance(b, dict) and b.get("category")]
+                    project_state.record_telemetry(
+                        args.image.parent,
+                        "scene_qa",
+                        readonly=True,
+                        beat_id=args.image.stem,
+                        rel_path=args.image,
+                        sha256_12=core_io.sha256_file(args.image)[:12],
+                        ok=res["gate_1a"]["status"] == "pass",
+                        template_id=getattr(args, "template_id", None) or holistic_data.get("template_id"),
+                        pose_tag=normalize_pose_tag(getattr(args, "pose_tag", None) or holistic_data.get("pose_tag")),
+                        verdict=str(holistic_data["verdict"]),
+                        blockers=blks,
+                    )
             elif args.batch_dir:
                 if not args.plan:
                     raise ValueError("--batch-dir에는 --plan이 필요합니다.")
@@ -1072,14 +1218,24 @@ def _cmd_qa(args) -> int:
                     rel = inspect_image_relative(args.image, baseline.get("baseline", baseline))
                     res["relative"] = rel
                     res["ok"] = res["ok"] and rel["ok"]
+                if getattr(args, "grid_out", None) and not args.geometry_only and have_pixel_libs():
+                    res["lightbox_grid"] = str(build_coordinate_grid_overlay(args.image, args.grid_out))
             if args.lightbox_out:
-                res["lightbox_html"] = str(build_local_360px_lightbox_html(_lightbox_items(args, res), args.lightbox_out))
+                res["lightbox_html"] = str(build_local_360px_lightbox_html(
+                    _lightbox_items(args, res), args.lightbox_out, embed=args.embed))
     except (ValueError, OSError, struct.error, KeyError, TypeError) as exc:
         res = {"ok": False, "errors": [str(exc)], "warnings": [], "exit": 2}
+    if not res.get("ok") and "craft_remediation" not in res:
+        g1a = res.get("gate_1a") or {}
+        lead = "; ".join((res.get("errors") or g1a.get("pending") or ["visual QA defect"])[:2])
+        res["craft_remediation"] = (
+            f"Visual QA blocked ({lead}).\n"
+            "Inspect `lightbox_grid.jpg` at 1:1 for `[x0,y0,x1,y1]` boxes, re-render/inpaint once or swap pose, and have the owner run `misen scene record-owner-verdict`."
+        )
     text = json.dumps(res, ensure_ascii=False, indent=2)
     print(text)
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(args.out, text + "\n")
     if res.get("exit") == 2:
         return 2
     if res.get("gate_1a", {}).get("status") == "pending":
@@ -1087,6 +1243,35 @@ def _cmd_qa(args) -> int:
     if not res["ok"] or (args.strict and res["warnings"]):
         return 1
     return 0
+
+
+def _cmd_record_owner_verdict(args) -> int:
+    try:
+        blockers = json.loads(args.blockers_json) if args.blockers_json else []
+        minors = json.loads(args.minors_json) if args.minors_json else []
+        stamped = stamp_owner_verdict(
+            args.image,
+            verdict=args.verdict,
+            summary=args.summary,
+            cut_id=args.cut_id,
+            blockers=blockers,
+            minors=minors,
+            project_dir=args.project,
+        )
+        if args.template_id:
+            stamped["template_id"] = args.template_id
+        if args.pose_tag:
+            stamped["pose_tag"] = normalize_pose_tag(args.pose_tag)
+        out_path = Path(args.out) if args.out else args.image.parent / "qa" / f"{args.image.stem}.holistic.json"
+        core_io.atomic_write_json(out_path, stamped, sort_keys=False)
+        report = {"ok": True, "out_path": str(out_path), "verdict": stamped}
+        code = 0
+    except PermissionError as exc:
+        report, code = {"ok": False, "errors": [str(exc)]}, 1
+    except (ValueError, OSError, TypeError) as exc:
+        report, code = {"ok": False, "errors": [str(exc)]}, 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return code
 
 
 def register(cli) -> None:
@@ -1100,7 +1285,10 @@ def register(cli) -> None:
     source.add_argument("--batch-dir", type=Path)
     source.add_argument("--calibrate", type=Path, nargs="+", help="Stage-0 approved cuts: compute the relative baseline")
     parser.add_argument("--relative-baseline", type=Path, help="template profile JSON or --calibrate result JSON")
-    parser.add_argument("--lightbox-out", type=Path, help="360px mobile and 1:1 loupe single-file HTML")
+    parser.add_argument("--lightbox-out", type=Path, help="360px mobile and 1:1 loupe HTML")
+    parser.add_argument("--grid-out", type=Path, help="10x10 original-pixel coordinate grid JPEG (lightbox_grid.jpg)")
+    parser.add_argument("--embed", action="store_true",
+                        help="embed images as base64 data URIs in --lightbox-out HTML (default: file links)")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--max-mb", type=float, default=5.0)
     parser.add_argument("--sheet-out", type=Path)
@@ -1118,7 +1306,27 @@ def register(cli) -> None:
     parser.add_argument("--anatomy-boxes", type=Path,
                         help="Gate 1A: {face_bbox, hand_bboxes, shoulder_width_px?, limb_lengths_px?} JSON")
     parser.add_argument("--holistic-verdict", type=Path,
-                        help="Gate 1A: a misen judge run --out report, or an owner-written verdict "
-                             "{cut_id, verdict, summary, blockers, minors, author: owner}")
+                        help="Gate 1A: owner-stamped verdict JSON from record-owner-verdict")
+    parser.add_argument("--require-owner-stamp", action="store_true",
+                        help="require cryptographic owner_stamp even outside initialized .misen.json projects")
+    parser.add_argument("--template-id", help="optional template id recorded in QA telemetry")
+    parser.add_argument("--pose-tag", help="optional pose tag recorded in QA telemetry")
     parser.add_argument("--out", help="also write the JSON report to this file")
     parser.set_defaults(func=_cmd_qa, visual=True)
+
+    owner_cmd = group.add_parser(
+        "record-owner-verdict",
+        help="owner-only: stamp a cryptographic HMAC holistic verdict bound to an inspected image",
+        description="Owner-only command: write a signed *.holistic.json bound to the image SHA-256.",
+    )
+    owner_cmd.add_argument("--image", type=Path, required=True, help="inspected image path")
+    owner_cmd.add_argument("--verdict", required=True, choices=("PASS", "REJECT", "pass", "reject"))
+    owner_cmd.add_argument("--summary", required=True, help="owner's inspection summary")
+    owner_cmd.add_argument("--cut-id", help="cut id (default: image stem)")
+    owner_cmd.add_argument("--blockers-json", help="JSON array of {category, location, detail} blockers")
+    owner_cmd.add_argument("--minors-json", help="JSON array of minor notes")
+    owner_cmd.add_argument("--project", type=Path, help="project directory (default: detected from --image)")
+    owner_cmd.add_argument("--template-id", help="optional template id for defect memory")
+    owner_cmd.add_argument("--pose-tag", help="optional pose tag for defect memory")
+    owner_cmd.add_argument("--out", help="output *.holistic.json path (default: <image_dir>/qa/<stem>.holistic.json)")
+    owner_cmd.set_defaults(func=_cmd_record_owner_verdict, visual=False)

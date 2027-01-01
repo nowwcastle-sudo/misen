@@ -5,11 +5,15 @@ inspect presets, and resolve font paths without pixel libraries installed.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
-from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
+
+from misen import core_io
+
+UI_SAFE_RIGHT_FRACTION = 0.17
+MIN_STROKE_CONTRAST = 4.5
 
 FONT_FILE_PREFERENCE = (
     "NotoSansCJKkr-Bold.otf", "NotoSansCJK-Bold.ttc", "NotoSansKR-Bold.ttf", "NotoSansKR-Bold.otf",
@@ -38,82 +42,22 @@ FONT_ROLE_PREFERENCES: dict[str, tuple[str, ...]] = {
 }
 
 PRESETS: dict[str, dict] = {
-    "default_cream": {
-        "gradient_rgb": [10, 11, 34],
-        "gradient_alpha": 225,
-        "gradient_start_ratio": 0.5,
-        "fill": "#fff4d8",
-        "stroke_fill": "#231830",
-        "stroke_divisor": 600,
-        "stroke_min": 2,
-        "anchor_y_ratio": 0.86,
-        "font_role": "title_bold",
-        "font_scale": 0.08,
-        "max_width_ratio": 0.60,
-        "fit_width_ratio": 0.58,
-        "badge_bg": "#231830",
-        "badge_fg": "#fff4d8",
-        "badge_border": "#fff4d8",
-        "badge_y_ratio": 0.74,
-        "badge_font_scale": 0.032,
-    },
-    "playful_pop": {
-        "gradient_rgb": [38, 16, 62],
-        "gradient_alpha": 200,
-        "gradient_start_ratio": 0.5,
-        "fill": "#ffeb66",
-        "stroke_fill": "#2a0f45",
-        "stroke_divisor": 360,
-        "stroke_min": 3,
-        "anchor_y_ratio": 0.85,
-        "font_role": "title_playful",
-        "font_scale": 0.088,
-        "max_width_ratio": 0.68,
-        "fit_width_ratio": 0.65,
-        "badge_bg": "#ff4f8b",
-        "badge_fg": "#ffffff",
-        "badge_border": "#ffeb66",
-        "badge_y_ratio": 0.73,
-        "badge_font_scale": 0.034,
-    },
-    "cool_editorial": {
-        "gradient_rgb": [12, 20, 32],
-        "gradient_alpha": 215,
-        "gradient_start_ratio": 0.5,
-        "fill": "#f0f4f8",
-        "stroke_fill": "#0c1420",
-        "stroke_divisor": 650,
-        "stroke_min": 2,
-        "anchor_y_ratio": 0.87,
-        "font_role": "title_round",
-        "font_scale": 0.075,
-        "max_width_ratio": 0.62,
-        "fit_width_ratio": 0.59,
-        "badge_bg": "#1c3148",
-        "badge_fg": "#cfe2f3",
-        "badge_border": "#7ea3c4",
-        "badge_y_ratio": 0.75,
-        "badge_font_scale": 0.03,
-    },
-    "noir_gold": {
-        "gradient_rgb": [8, 7, 10],
-        "gradient_alpha": 235,
-        "gradient_start_ratio": 0.5,
-        "fill": "#e6c373",
-        "stroke_fill": "#0c0a0d",
-        "stroke_divisor": 500,
-        "stroke_min": 2,
-        "anchor_y_ratio": 0.86,
-        "font_role": "title_heavy",
-        "font_scale": 0.082,
-        "max_width_ratio": 0.62,
-        "fit_width_ratio": 0.59,
-        "badge_bg": "#141118",
-        "badge_fg": "#e6c373",
-        "badge_border": "#b59145",
-        "badge_y_ratio": 0.74,
-        "badge_font_scale": 0.031,
-    },
+    "default_cream": {"gradient_rgb": [10, 11, 34], "gradient_alpha": 225, "gradient_start_ratio": 0.5, "fill": "#fff4d8",
+                      "stroke_fill": "#231830", "stroke_divisor": 600, "stroke_min": 2, "anchor_x_ratio": 0.5, "anchor_y_ratio": 0.86,
+                      "font_role": "title_bold", "font_scale": 0.08, "max_width_ratio": 0.60, "fit_width_ratio": 0.58,
+                      "badge_bg": "#231830", "badge_fg": "#fff4d8", "badge_border": "#fff4d8", "badge_y_ratio": 0.74, "badge_font_scale": 0.032},
+    "playful_pop": {"gradient_rgb": [38, 16, 62], "gradient_alpha": 200, "gradient_start_ratio": 0.5, "fill": "#ffeb66",
+                    "stroke_fill": "#2a0f45", "stroke_divisor": 360, "stroke_min": 3, "anchor_x_ratio": 0.5, "anchor_y_ratio": 0.85,
+                    "font_role": "title_playful", "font_scale": 0.088, "max_width_ratio": 0.64, "fit_width_ratio": 0.61,
+                    "badge_bg": "#ff4f8b", "badge_fg": "#ffffff", "badge_border": "#ffeb66", "badge_y_ratio": 0.73, "badge_font_scale": 0.034},
+    "cool_editorial": {"gradient_rgb": [12, 20, 32], "gradient_alpha": 215, "gradient_start_ratio": 0.5, "fill": "#f0f4f8",
+                       "stroke_fill": "#0c1420", "stroke_divisor": 650, "stroke_min": 2, "anchor_x_ratio": 0.5, "anchor_y_ratio": 0.87,
+                       "font_role": "title_round", "font_scale": 0.075, "max_width_ratio": 0.62, "fit_width_ratio": 0.59,
+                       "badge_bg": "#1c3148", "badge_fg": "#cfe2f3", "badge_border": "#7ea3c4", "badge_y_ratio": 0.75, "badge_font_scale": 0.03},
+    "noir_gold": {"gradient_rgb": [8, 7, 10], "gradient_alpha": 235, "gradient_start_ratio": 0.5, "fill": "#e6c373",
+                  "stroke_fill": "#0c0a0d", "stroke_divisor": 500, "stroke_min": 2, "anchor_x_ratio": 0.5, "anchor_y_ratio": 0.86,
+                  "font_role": "title_heavy", "font_scale": 0.082, "max_width_ratio": 0.62, "fit_width_ratio": 0.59,
+                  "badge_bg": "#141118", "badge_fg": "#e6c373", "badge_border": "#b59145", "badge_y_ratio": 0.74, "badge_font_scale": 0.031},
 }
 
 GLYPH_FALLBACKS: tuple[tuple[str, str], ...] = (("\u00b7", "|"),)
@@ -125,13 +69,38 @@ def _load_rig():
     return load_rig()
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    temp = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
-    try:
-        temp.write_bytes(data)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+def _parse_rgb(color: str | list | tuple) -> tuple[int, int, int]:
+    if isinstance(color, (list, tuple)) and len(color) >= 3:
+        return int(color[0]), int(color[1]), int(color[2])
+    raw = str(color).strip().lstrip("#")
+    raw = "".join(ch * 2 for ch in raw) if len(raw) == 3 else raw
+    if len(raw) != 6:
+        raise ValueError(f"유효한 RGB hex 색상이 아닙니다: {color!r}")
+    return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+def _rel_luminance(rgb: tuple[int, int, int]) -> float:
+    ch = [s / 12.92 if (s := max(0.0, min(1.0, c / 255.0))) <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+def contrast_ratio(color_a: str | list | tuple, color_b: str | list | tuple) -> float:
+    la, lb = _rel_luminance(_parse_rgb(color_a)), _rel_luminance(_parse_rgb(color_b))
+    hi, lo = (la, lb) if la >= lb else (lb, la)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+def balance_korean_clauses(text: str, *, min_wrap_chars: int = 10) -> str:
+    cleaned = text.strip()
+    if "\n" in cleaned:
+        return "\n".join(part.strip() for part in cleaned.splitlines() if part.strip())
+    words = cleaned.split()
+    if len(words) < 2 or len("".join(words)) < min_wrap_chars:
+        return cleaned
+    best_idx = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:])))
+                   + (20 if min(len(" ".join(words[:i])), len(" ".join(words[i:]))) < 2 else 0))
+    return " ".join(words[:best_idx]) + "\n" + " ".join(words[best_idx:])
+
+def load_font_in_memory(font_path: Path | str | None, points: int):
+    from PIL import ImageFont
+    return ImageFont.truetype(io.BytesIO(Path(font_path).read_bytes()), points) if font_path else ImageFont.load_default(size=points)
 
 
 def font_search_dirs() -> list[Path]:
@@ -229,14 +198,18 @@ def sanitize_glyphs(text: str, font, *, replacements: tuple[tuple[str, str], ...
     return out, applied
 
 
+def _max_line_width(draw, text: str, font) -> float:
+    return max((draw.textlength(line, font=font) for line in text.splitlines()), default=0.0)
+
+
 def _fit_font(draw, text: str, load_fn, start_points: int, max_width: float, fit_width: float):
     points = max(12, int(start_points))
     font = load_fn(points)
-    width = draw.textlength(text, font=font)
+    width = _max_line_width(draw, text, font)
     if width >= max_width and width > 0:
         points = max(12, int(points * fit_width / width))
         font = load_fn(points)
-        while points > 12 and draw.textlength(text, font=font) >= max_width:
+        while points > 12 and _max_line_width(draw, text, font) >= max_width:
             points -= max(1, points // 20)
             font = load_fn(points)
     return font, points
@@ -244,7 +217,8 @@ def _fit_font(draw, text: str, load_fn, start_points: int, max_width: float, fit
 
 def compose_poster_cover(image_path, title: str, output, *, size=None, font_path=None,
                          preset: str | Path | dict = "default_cream", badge: str | None = None,
-                         font_role: str | None = None, require_lossless: bool = True) -> dict:
+                         font_role: str | None = None, require_lossless: bool = True,
+                         allow_ui_overlap: bool = False) -> dict:
     """Typeset the cover title (and optional badge pill) over a delivery master inside the 2:3 safe zone."""
     from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -255,6 +229,14 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
     if out_path.resolve() == source_path.resolve():
         raise ValueError("마스터 원본을 덮어쓸 수 없습니다: 다른 출력 경로(--out)를 지정하세요.")
     preset_name, style = load_preset(preset)
+    fill_color = style.get("fill", "#fff4d8")
+    stroke_color = style.get("stroke_fill", "#231830")
+    stroke_contrast = contrast_ratio(fill_color, stroke_color)
+    if stroke_contrast < MIN_STROKE_CONTRAST:
+        raise ValueError(
+            f"제목 글자색({fill_color})과 외곽선({stroke_color}) 명암비가 {stroke_contrast}:1로 최소 {MIN_STROKE_CONTRAST}:1 미만입니다."
+        )
+
     effective_role = font_role or style.get("font_role", "title_bold")
     with Image.open(source_path) as source:
         rgb = source.convert("RGB")
@@ -263,44 +245,62 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
     size = (int(size[0]), int(size[1]))
     if size[0] * 3 != size[1] * 2:
         raise ValueError("포스터 크기는 2:3이어야 합니다.")
-    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS)
-    gradient = Image.new("RGBA", size)
-    gdraw = ImageDraw.Draw(gradient)
+    background = ImageOps.fit(rgb, size, Image.Resampling.LANCZOS) if rgb.size != size else rgb.copy()
     start_y = max(0, min(size[1] - 1, round(size[1] * float(style.get("gradient_start_ratio", 0.5)))))
     span = max(1, size[1] - start_y)
     gr, gg, gb = (int(c) for c in style.get("gradient_rgb", [10, 11, 34]))
     galpha = int(style.get("gradient_alpha", 225))
-    for y in range(start_y, size[1]):
-        ratio = (y - start_y) / span
-        gdraw.line((0, y, size[0], y), fill=(gr, gg, gb, round(galpha * ratio)))
-    background = Image.alpha_composite(background.convert("RGBA"), gradient).convert("RGB")
+    alpha_col = bytes(round(galpha * (y / span)) for y in range(span))
+    alpha_strip = Image.frombytes("L", (1, span), alpha_col).resize((size[0], span), Image.Resampling.BILINEAR)
+    overlay = Image.new("RGB", (size[0], span), (gr, gg, gb))
+    bottom = background.crop((0, start_y, size[0], size[1]))
+    background.paste(Image.composite(overlay, bottom, alpha_strip), (0, start_y))
     draw = ImageDraw.Draw(background)
     chosen_font = Path(font_path) if font_path else resolve_font(effective_role)
-    needs_cjk = any(ord(ch) > 127 for ch in title) or (badge and any(ord(ch) > 127 for ch in badge))
+    needs_cjk = any(ord(ch) >= 0x1100 for ch in title) or (badge and any(ord(ch) >= 0x1100 for ch in badge))
     if chosen_font is None and needs_cjk:
         raise ValueError(f"한글 제목용 글꼴이 없습니다: rig.json typeset.font_paths.{effective_role}를 지정하세요.")
+    font_bytes = chosen_font.read_bytes() if chosen_font else None
 
     def load(points: int):
-        return ImageFont.truetype(str(chosen_font), points) if chosen_font else ImageFont.load_default(size=points)
+        return ImageFont.truetype(io.BytesIO(font_bytes), points) if font_bytes is not None else ImageFont.load_default(size=points)
 
-    title_font, points = _fit_font(
-        draw, title, load, round(size[0] * float(style.get("font_scale", 0.08))),
-        size[0] * float(style.get("max_width_ratio", 0.60)),
-        size[0] * float(style.get("fit_width_ratio", 0.58)),
-    )
-    rendered_title, glyph_replacements = sanitize_glyphs(title, title_font)
+    base_points = max(12, round(size[0] * float(style.get("font_scale", 0.08))))
+    max_w = size[0] * float(style.get("max_width_ratio", 0.60))
+    fit_w = size[0] * float(style.get("fit_width_ratio", 0.58))
+    probe_font = load(base_points)
+    layout_title = title.strip()
+    if "\n" in layout_title or (_max_line_width(draw, layout_title, probe_font) >= max_w and " " in layout_title and len(layout_title) >= 10):
+        layout_title = balance_korean_clauses(layout_title)
+
+    title_font, points = _fit_font(draw, layout_title, load, base_points, max_w, fit_w)
+    rendered_title, glyph_replacements = sanitize_glyphs(layout_title, title_font)
     stroke_width = max(int(style.get("stroke_min", 2)), round(size[0] / float(style.get("stroke_divisor", 600))))
-    draw.text(
-        (size[0] // 2, round(size[1] * float(style.get("anchor_y_ratio", 0.86)))),
-        rendered_title, fill=style.get("fill", "#fff4d8"), font=title_font, anchor="ms",
-        stroke_width=stroke_width, stroke_fill=style.get("stroke_fill", "#231830"),
-    )
+    anchor_x = round(size[0] * float(style.get("anchor_x_ratio", 0.5)))
+    anchor_y = round(size[1] * float(style.get("anchor_y_ratio", 0.86)))
+
+    if "\n" in rendered_title:
+        spacing = max(4, round(points * 0.22))
+        raw_box = draw.multiline_textbbox((0, 0), rendered_title, font=title_font, spacing=spacing,
+                                          align="center", stroke_width=stroke_width)
+        tw, th = raw_box[2] - raw_box[0], raw_box[3] - raw_box[1]
+        tx = anchor_x - tw // 2 - raw_box[0]
+        ty = anchor_y - th - raw_box[1]
+        title_bbox = [tx + raw_box[0], ty + raw_box[1], tx + raw_box[2], ty + raw_box[3]]
+        draw.multiline_text((tx, ty), rendered_title, fill=fill_color, font=title_font, spacing=spacing,
+                            align="center", stroke_width=stroke_width, stroke_fill=stroke_color)
+    else:
+        title_bbox = list(draw.textbbox((anchor_x, anchor_y), rendered_title, font=title_font, anchor="ms",
+                                        stroke_width=stroke_width))
+        draw.text((anchor_x, anchor_y), rendered_title, fill=fill_color, font=title_font, anchor="ms",
+                  stroke_width=stroke_width, stroke_fill=stroke_color)
 
     rendered_badge = None
+    badge_rect = None
     if badge and badge.strip():
         badge_font, _ = _fit_font(
             draw, badge.strip(), load, round(size[0] * float(style.get("badge_font_scale", 0.032))),
-            size[0] * 0.72, size[0] * 0.68,
+            size[0] * 0.60, size[0] * 0.56,
         )
         rendered_badge, badge_replacements = sanitize_glyphs(badge.strip(), badge_font)
         glyph_replacements.extend(badge_replacements)
@@ -308,28 +308,37 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         pad_x = max(10, round(size[0] * 0.024))
         pad_y = max(5, round(size[0] * 0.01))
-        cx = size[0] // 2
-        cy = round(size[1] * float(style.get("badge_y_ratio", 0.74)))
-        rect = [cx - tw // 2 - pad_x, cy - th // 2 - pad_y, cx + tw // 2 + pad_x, cy + th // 2 + pad_y]
-        radius = max(4, (rect[3] - rect[1]) // 2)
+        cx = anchor_x
+        cy = max(th // 2 + pad_y + 4, min(round(size[1] * float(style.get("badge_y_ratio", 0.74))), title_bbox[1] - th // 2 - pad_y - 6))
+        badge_rect = [cx - tw // 2 - pad_x, cy - th // 2 - pad_y, cx + tw // 2 + pad_x, cy + th // 2 + pad_y]
+        radius = max(4, (badge_rect[3] - badge_rect[1]) // 2)
         draw.rounded_rectangle(
-            rect, radius=radius,
+            badge_rect, radius=radius,
             fill=style.get("badge_bg", "#231830"),
             outline=style.get("badge_border", "#fff4d8"),
             width=max(1, round(size[0] / 400)),
         )
         draw.text((cx, cy), rendered_badge, fill=style.get("badge_fg", "#fff4d8"), font=badge_font, anchor="mm")
 
+    right_safe_x = round(size[0] * (1.0 - UI_SAFE_RIGHT_FRACTION))
+    max_x1 = max(title_bbox[2], badge_rect[2] if badge_rect else title_bbox[2])
+    ui_intrusion = max_x1 > right_safe_x
+    warnings: list[str] = []
+    if ui_intrusion:
+        msg = f"타이포그래피 바운딩 박스(x1={max_x1}px)가 우측 17% 모바일 UI 안전영역(x>{right_safe_x}px)을 침범합니다."
+        if not allow_ui_overlap:
+            raise ValueError(msg + " (--allow-ui-overlap으로 허용 가능)")
+        warnings.append(msg)
+
     receipt: dict = {
-        "ok": True,
-        "title": rendered_title,
-        "size": list(size),
-        "font": chosen_font.name if chosen_font else None,
-        "font_role": effective_role,
-        "font_points": points,
-        "preset": preset_name,
-        "out_path": str(out_path),
+        "ok": True, "title": rendered_title, "title_lines": rendered_title.count("\n") + 1,
+        "title_bbox": [int(round(v)) for v in title_bbox], "stroke_contrast_ratio": stroke_contrast,
+        "ui_right17_safe_x": right_safe_x, "ui_right17_intrusion": ui_intrusion, "size": list(size),
+        "font": chosen_font.name if chosen_font else None, "font_role": effective_role,
+        "font_points": points, "preset": preset_name, "out_path": str(out_path),
     }
+    if warnings:
+        receipt["warnings"] = warnings
     if rendered_badge is not None:
         receipt["badge"] = rendered_badge
     if glyph_replacements:
@@ -344,11 +353,10 @@ def compose_poster_cover(image_path, title: str, output, *, size=None, font_path
                 "무손실 VP8L WebP 인코딩이 용량 한도를 초과했습니다. "
                 "--allow-lossy 없이 손실 WebP로 저장할 수 없습니다."
             )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(out_path, data)
+        core_io.atomic_write_bytes(out_path, data)
         receipt["webp"] = webp
     else:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         background.save(out_path, format="PNG")
-    receipt["out_sha256"] = sha256(out_path.read_bytes()).hexdigest()
+    receipt["out_sha256"] = core_io.sha256_file(out_path)
     return receipt

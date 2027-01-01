@@ -290,8 +290,8 @@ class DirectInvariantsAndLimitsTests(MisenTestCase):
         self.assertEqual(profile["spec_house_limits"]["custom_template_chars"], 5000)
         self.assertEqual(profile["spec_house_limits"]["template_warn_chars"], 4250)
         self.assertEqual(crack.template_limits(profile), (5000, 4250, 4250))
-        self.assertIn("commercial_archetypes", profile["ops_gates"])
         self.assertIn("hook_tournament", profile["ops_gates"])
+        self.assertNotIn("commercial_archetypes", profile["ops_gates"])
         self.assertEqual(profile["ops_gates"]["front_door_title"]["allowed_punctuation"], ":·-()?!,~'")
 
         spec = crack.build_work_spec(self.direct_cards(), minimal_direct_package())
@@ -399,9 +399,11 @@ class HookTournamentAndSchemaTests(MisenTestCase):
         self.assertIn("crack_direct", manifest_schema["properties"]["mode"]["enum"])
         self.assertIn("snack_entry_target_core", manifest_schema["properties"]["commercial_archetype"]["enum"])
         self.assertNotIn("nlm_vault", manifest_schema["required"])
+        self.assertIn("stage_locations", manifest_schema["properties"])
         self.assertNotIn("stage_locations", manifest_schema["required"])
         self.assertEqual(manifest_schema["if"]["properties"]["mode"]["const"], "crack_direct")
-        self.assertEqual(set(manifest_schema["else"]["required"]), {"nlm_vault", "stage_locations"})
+        self.assertEqual(set(manifest_schema["else"]["required"]), {"nlm_vault"})
+        self.assertNotIn("stage_locations", manifest_schema["else"]["required"])
 
 
 if __name__ == "__main__":

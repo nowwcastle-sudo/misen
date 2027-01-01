@@ -18,6 +18,8 @@ import subprocess
 from pathlib import Path
 from typing import Iterable
 
+from misen import core_io
+
 ALLOWED_COLAB_GPUS = ("T4", "L4", "G4", "H100", "A100")
 MAX_WALL_MINUTES = 180
 LOCAL_GRACE_S = 300
@@ -30,12 +32,9 @@ TASK_PRESETS = {
     "comfy_batch_farm": {"default_gpu": "L4", "allowed_gpus": ("L4", "A100", "H100", "G4", "T4"),
                          "purpose": "headless ComfyUI batch after the local 6-cut calibration and 10-cut sample"},
 }
-PII_PATTERNS = (
+EGRESS_PATH_PATTERNS = (
     (re.compile(r"^(?:\\\\|//)[^\\/]+[\\/]"), "UNC network share"),
     (re.compile(r"/volume\d+/|/mnt/nas\b|\bsynology\b|\bnas\b", re.I), "NAS volume path"),
-    (re.compile(r"\b\d{6}-[1-4]\d{6}\b"), "resident registration number"),
-    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "email address"),
-    (re.compile(r"\b(?:password|passwd|token|secret|api[_-]?key|cookie)\b\s*[:=]", re.I), "credential"),
 )
 KEYWORD_LABEL = "operator sensitive keyword"
 SPEC_DIGEST_KEYS = ("task", "gpu", "argv", "dry_run", "timeout_s", "session_name", "gates", "auth", "config_path")
@@ -69,7 +68,7 @@ def _walk(value, path="$"):
 
 
 def _squash(text: str) -> str:
-    return re.sub(r"\s+", "", text).casefold()
+    return core_io.squash(text).casefold()
 
 
 def sensitive_keywords(rig=None) -> list[str]:
@@ -81,7 +80,7 @@ def sensitive_keywords(rig=None) -> list[str]:
 
 
 def scan_payload_for_pii(*values, keywords: Iterable[str] = ()) -> list[str]:
-    """Generic detectors plus operator keywords (case- and whitespace-insensitive substrings).
+    """Generic detectors (via ``core_io``) plus egress paths and operator keywords.
 
     Findings name the location and the detector, never the matched keyword.
     """
@@ -89,7 +88,9 @@ def scan_payload_for_pii(*values, keywords: Iterable[str] = ()) -> list[str]:
     findings = []
     for value in values:
         for where, text in _walk(value):
-            label = next((label for pattern, label in PII_PATTERNS if pattern.search(text)), None)
+            label = next((lbl for pattern, lbl in EGRESS_PATH_PATTERNS if pattern.search(text)), None)
+            if label is None and core_io.has_sensitive_data(text):
+                label = "sensitive data or credential"
             if label is None and squashed:
                 flat = _squash(text)
                 label = KEYWORD_LABEL if any(k in flat for k in squashed) else None
@@ -98,8 +99,7 @@ def scan_payload_for_pii(*values, keywords: Iterable[str] = ()) -> list[str]:
     return findings
 
 
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+_sha256_file = core_io.sha256_file
 
 
 def load_canary_receipt(path, task: str, script: str | None = None, max_age_days: int = CANARY_MAX_AGE_DAYS) -> dict:
@@ -186,7 +186,6 @@ def build_colab_run_spec(task: str, script: str, *, script_args=(), payload=None
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,62}", name):
         raise ValueError("session name must be [A-Za-z0-9_-]")
     timeout_s = (max_wall_minutes or MAX_WALL_MINUTES) * 60
-    # colab run --timeout is a no-output window (CLI default 30 s); silent TRELLIS/LoRA phases need the whole budget.
     argv = _colab_prefix(auth, config_path) + ["run", "--gpu", gpu, "--timeout", str(float(timeout_s)), "-s", name,
                                                str(script), *[str(a) for a in script_args]]
     spec = {"ok": True, "task": task, "purpose": preset["purpose"], "gpu": gpu, "model": model,
@@ -327,8 +326,7 @@ def _cmd_colab(args) -> int:
         result, code = {"ok": False, "error_type": type(exc).__name__, "errors": [str(exc)]}, 1
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(args.report, text + "\n")
     print(text)
     return code or (0 if result.get("ok") else 1)
 

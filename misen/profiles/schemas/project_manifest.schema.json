@@ -16,7 +16,7 @@
   },
   "then": {},
   "else": {
-    "required": ["nlm_vault", "stage_locations"]
+    "required": ["nlm_vault"]
   },
   "properties": {
     "schema_version": {"const": "project_manifest/1"},
@@ -106,7 +106,7 @@
     },
     "assets": {
       "type": "array",
-      "description": "Optional rights ledger consumed by misen crack preflight --release-manifest.",
+      "description": "Optional rights inventory consumed by misen crack preflight --release-manifest.",
       "items": {
         "type": "object",
         "required": ["id", "kind"],
@@ -152,9 +152,6 @@
       "mutable_arc_axes": ["혼자 책임지려는 습관", "섬 주민과의 임시 동맹"],
       "style_template_id": "T1",
       "nlm_vault": {"notebook_alias": "lighthouse-logbook", "manifest_path": "nlm_manifest.json", "allow_public_share": false},
-      "stage_locations": [
-        {"location_id": "loc01_lamp_room", "layout_json_path": "stage/loc01_lamp_room/layout.json", "blend_path": "stage/loc01_lamp_room/stage.blend"}
-      ],
       "visual_matrix_policy": {
         "zero_expression_clones": true,
         "block_ratios": {"A_state_change_dense": 0.65, "B_narrative_turns_2p": 0.20, "C_stage_prop_inserts": 0.15},

@@ -1,0 +1,24 @@
+{
+  "misen-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|run_command|shell|exec_command|search_web|call_mcp_tool|mcp__.*|notebook_.*|source_add|research_.*|studio_create|notion-.*|gmail.*|gdrive.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B -S ./hooks/hook_guard.py --agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -B -S ./hooks/hook_guard.py --agy",
+        "timeout": 10
+      }
+    ]
+  }
+}

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from tests.base import MisenTestCase, requires_visual
 
-from misen import gate, prompt_canon, rig, studio_graph, visual_qa
+from misen import prompt_canon, rig, studio_graph, typeset, visual_qa
 
 FACE = [120, 30, 160, 80]
 ALL_CAPABILITIES = ["anima_dual_prompt", "ref_adapter_v2", "snap_ref_stitch_2p", "anima_lllite_depth_lineart",
@@ -77,9 +77,8 @@ class StdlibVisualQaTests(MisenTestCase):
             self.assertNotIn("force_keep", inspect.signature(func).parameters)
         res = visual_qa.inspect_image(write_png(self.tmp / "cut.png", 150, 100), kind="card", geometry_only=True)
         self.assertNotIn("force_keep", json.dumps(res))
-        for kind in ("prose", "visual"):
-            text = rig.resource("profiles", "rubrics", f"{kind}_rubric.json").read_text(encoding="utf-8")
-            self.assertNotIn("force_keep", text.lower())
+        text = rig.resource("profiles", "rubrics", "visual_rubric.json").read_text(encoding="utf-8")
+        self.assertNotIn("force_keep", text.lower())
 
     def test_header_parsing_geometry_and_resolution_floors(self):
         cover = write_png(self.tmp / "cover.png", 200, 300)
@@ -169,12 +168,6 @@ class StdlibVisualQaTests(MisenTestCase):
         self.assertEqual(check(unattributed)["author"], "unrecorded")
         self.assertEqual(check(verdict(author="agent", verdict="REJECT", blockers=[
             {"category": "HAND_ANATOMY", "location": "x", "detail": "y"}]))["status"], "fail")
-        report = {"ok": True, "provenance": "gate-spawned", "verdict": "PASS", "submission_sha256": "a" * 64,
-                  "blockers": [], "minors": [], "summaries": ["no defect at the five spots"]}
-        judged = check(report, "a" * 64)
-        self.assertEqual((judged["status"], judged["provenance"]), ("pass", "judge_run"))
-        self.assertIn("다른 바이트", " ".join(check(report, "b" * 64)["errors"]))
-        self.assertIn("사유", " ".join(check({**report, "summaries": []}, "a" * 64)["errors"]))
         cases = (
             (verdict(cut_id="cut_08"), "다른 컷"),
             (verdict(verdict="REJECT", blockers=[{"category": "HAND_ANATOMY", "location": "viewer-right", "detail": "six"}]),
@@ -191,22 +184,15 @@ class StdlibVisualQaTests(MisenTestCase):
                 self.assertIn(needle, " ".join(result["errors"]))
         self.assertEqual(check([])["status"], "fail")
 
-    def test_rubrics_match_role_documents_and_gate_keys(self):
-        for kind, role in (("prose", "prose-critic"), ("visual", "visual-judge")):
-            rubric, sha = gate.load_rubric(kind)
-            self.assertRegex(sha, r"^[0-9a-f]{64}$")
-            role_text = rig.resource("roles", f"{role}.md").read_text(encoding="utf-8")
-            in_role = re.findall(r"^- `([A-Z][A-Z0-9_]+)`:", role_text, flags=re.M)
-            self.assertEqual(rubric["blocker_categories"], in_role)
-            self.assertEqual(set(rubric["category_definitions"]), set(in_role))
-            self.assertEqual(rubric["kind"], kind)
-            self.assertEqual(rubric["role"], role)
-            self.assertEqual(len(gate._angles(kind, rubric, 3)), 3)
-            self.assertEqual(gate._angles(kind, rubric, 1), [gate.HOLISTIC])
-            for angle in gate._angles(kind, rubric, 3):
-                self.assertTrue(angle["id"] and angle["focus"])
-            self.assertEqual(rubric["angles"][0]["id"], gate.DEFAULT_ANGLES[kind][0]["id"])
-        self.assertEqual(visual_qa.judge_rubric()["blocker_categories"], gate.load_rubric("visual")[0]["blocker_categories"])
+    def test_rubric_matches_visual_judge_role_document(self) -> None:
+        rubric = rig.read_resource_json("profiles", "rubrics", "visual_rubric.json")
+        role_text = rig.resource("roles", "visual-judge.md").read_text(encoding="utf-8")
+        in_role = re.findall(r"^- `([A-Z][A-Z0-9_]+)`:", role_text, flags=re.M)
+        self.assertEqual(rubric["blocker_categories"], in_role)
+        self.assertEqual(set(rubric["category_definitions"]), set(in_role))
+        self.assertEqual(rubric["kind"], "visual")
+        self.assertEqual(rubric["role"], "visual-judge")
+        self.assertEqual(visual_qa.judge_rubric()["blocker_categories"], rubric["blocker_categories"])
 
     def test_scene_qa_command_is_registered_with_visual_flag(self):
         from misen.__main__ import build_cli
@@ -307,11 +293,15 @@ class SyntheticImages:
         Image.fromarray(arr).save(path)
         return path
 
+    _BASELINE_CACHE: dict[str, dict] = {}
+
     def _baseline(self, make, name: str, **extra) -> dict:
-        paths = [self._save(make(seed), f"{name}_{seed}.png") for seed in range(6)]
-        baseline = visual_qa.calibrate_stage0_distribution(paths)
-        baseline.pop("samples")
-        return {"qa_calibration_baseline": baseline, **extra}
+        if name not in self._BASELINE_CACHE:
+            paths = [self._save(make(seed), f"{name}_{seed}.png") for seed in range(6)]
+            baseline = visual_qa.calibrate_stage0_distribution(paths)
+            baseline.pop("samples")
+            self._BASELINE_CACHE[name] = baseline
+        return {"qa_calibration_baseline": copy.deepcopy(self._BASELINE_CACHE[name]), **extra}
 
 
 @requires_visual
@@ -388,23 +378,38 @@ class GateOneAPixelTests(SyntheticImages, MisenTestCase):
                                baseline["flat_noise_mean"] + 3 * baseline["flat_noise_std"], places=3)
         self.assertEqual(len(baseline["samples"]), 3)
 
-    def test_lightbox_is_self_contained_with_ui_mask_at_299px(self):
+    def test_lightbox_defaults_to_links_and_supports_embed_opt_in(self):
         self.assertEqual(visual_qa.MOBILE_SAFE_BOUNDARY_PX, 299)
         self.assertEqual(visual_qa.MOBILE_WIDTH_PX, 360)
         img = self._save(self._watercolor(3), "cut_01.png")
-        html_path = visual_qa.build_local_360px_lightbox_html(
+        linked_default = visual_qa.build_local_360px_lightbox_html(
             [{"path": img, "label": "cut_01 <invented>", "ok": True, "metrics": {"tenengrad_z": -0.4}},
-             {"path": img, "label": "cut_02", "ok": False}, {"path": img, "ok": None}], self.tmp / "qa" / "box.html")
-        html = html_path.read_text(encoding="utf-8")
-        for needle in ("width:360px", "left:299px", 'width="360"', "data:image/png;base64,", "mask-on", "1:1 native",
+             {"path": img, "label": "cut_02", "ok": False}, {"path": img, "ok": None}], self.tmp / "qa" / "linked.html")
+        linked_html = linked_default.read_text(encoding="utf-8")
+        for needle in ("width:360px", "left:299px", 'width="360"', 'src="../cut_01.png"', "mask-on", "1:1 native",
                        "&lt;invented&gt;", "PASS", "FAIL", "UNJUDGED"):
-            self.assertIn(needle, html)
-        self.assertIn("width:61px", html)
-        self.assertNotIn("<invented>", html)
-        self.assertNotIn("http://", html)
-        self.assertNotIn("https://", html)
-        linked = visual_qa.build_local_360px_lightbox_html([img], self.tmp / "qa" / "linked.html", embed=False)
-        self.assertIn('src="../cut_01.png"', linked.read_text(encoding="utf-8"))
+            self.assertIn(needle, linked_html)
+        self.assertNotIn("data:image/png;base64,", linked_html)
+        self.assertIn("width:61px", linked_html)
+        self.assertNotIn("<invented>", linked_html)
+        self.assertNotIn("http://", linked_html)
+        self.assertNotIn("https://", linked_html)
+
+        embedded = visual_qa.build_local_360px_lightbox_html([img], self.tmp / "qa" / "embedded.html", embed=True)
+        self.assertIn("data:image/png;base64,", embedded.read_text(encoding="utf-8"))
+
+        cli_linked = self.tmp / "qa" / "cli_linked.html"
+        code, _ = self.run_cli_json("scene", "qa", "--image", str(img), "--kind", "card", "--lightbox-out", str(cli_linked))
+        self.assertEqual(code, 0)
+        cli_linked_text = cli_linked.read_text(encoding="utf-8")
+        self.assertIn('src="../cut_01.png"', cli_linked_text)
+        self.assertNotIn("data:image/png;base64,", cli_linked_text)
+
+        cli_embedded = self.tmp / "qa" / "cli_embedded.html"
+        code, _ = self.run_cli_json("scene", "qa", "--image", str(img), "--kind", "card",
+                                    "--lightbox-out", str(cli_embedded), "--embed")
+        self.assertEqual(code, 0)
+        self.assertIn("data:image/png;base64,", cli_embedded.read_text(encoding="utf-8"))
 
     def test_right_17_percent_safe_zone_warns_on_busy_card_edge(self):
         import numpy as np
@@ -449,19 +454,6 @@ class GateOneAPixelTests(SyntheticImages, MisenTestCase):
             with Image.open(crop) as image:
                 self.assertLessEqual(max(image.size), visual_qa.CALIPER_LONG_EDGE_MAX)
 
-    def test_judge_bundle_contains_caliper_crops_rubric_and_contract(self):
-        path = self._save(self._watercolor(4), "cand.png")
-        rubric, _ = gate.load_rubric("visual")
-        (self.tmp / "bundle").mkdir()
-        bundle = gate.build_bundle(self.tmp / "bundle", "visual", path.read_bytes(), {"acceptance": ["one figure"]}, rubric)
-        self.assertEqual(bundle.crops[0].name, "mobile_360.png")
-        self.assertTrue(all(p.is_file() and p.parent.name == "crops" for p in bundle.crops))
-        self.assertTrue((bundle.root / "rubric.json").is_file())
-        shipped = json.loads((bundle.root / "rubric.json").read_text(encoding="utf-8"))
-        self.assertIn("HAND_ANATOMY", shipped["blocker_categories"])
-        self.assertEqual(json.loads((bundle.root / "contract.json").read_text(encoding="utf-8")), {"acceptance": ["one figure"]})
-        self.assertRegex(bundle.manifest_sha256, r"^[0-9a-f]{64}$")
-
     def test_gate_1a_one_call_pass_pending_and_fail(self):
         baseline = self._baseline(self._watercolor, "wc")
         cut = self._save(self._watercolor(101), "cut_07.png")
@@ -483,16 +475,6 @@ class GateOneAPixelTests(SyntheticImages, MisenTestCase):
                                               holistic={**verdict, "author": "agent"})
         self.assertEqual((agent_written["gate_1a"]["status"], agent_written["holistic"]["status"]),
                          ("pending", "owner_review"))
-        self.assertIn("judge run", agent_written["holistic"]["next_command"])
-        import hashlib
-
-        report = {"provenance": "gate-spawned", "verdict": "PASS", "blockers": [], "minors": [],
-                  "summaries": ["clean"], "submission_sha256": hashlib.sha256(cut.read_bytes()).hexdigest()}
-        judged = visual_qa.run_gate_1a(cut, kind="card", baseline=baseline, anatomy=boxes, holistic=report)
-        self.assertEqual(judged["gate_1a"]["status"], "pass", judged)
-        stale = visual_qa.run_gate_1a(cut, kind="card", baseline=baseline, anatomy=boxes,
-                                      holistic={**report, "submission_sha256": "0" * 64})
-        self.assertEqual(stale["gate_1a"]["status"], "fail")
 
         pending = visual_qa.run_gate_1a(cut, kind="card")
         self.assertFalse(pending["ok"])
@@ -559,7 +541,7 @@ class GateOneAPixelTests(SyntheticImages, MisenTestCase):
         self.assertEqual(bad["metrics"]["chunk"], "VP8")
         self.assertIn("VP8L", "\n".join(bad["errors"]))
         lossless = self.tmp / "lossless_2k.webp"
-        Image.new("RGB", (2208, 1472), (30, 50, 90)).save(lossless, format="WEBP", lossless=True)
+        Image.new("RGB", (2208, 1472), (30, 50, 90)).save(lossless, format="WEBP", lossless=True, method=0)
         ok = visual_qa.inspect_image(lossless, kind="cut", geometry_only=True, fixed_gate=True)
         self.assertTrue(ok["ok"], ok)
         self.assertEqual(ok["metrics"]["chunk"], "VP8L")
@@ -744,12 +726,6 @@ class Plane1Tests(SyntheticImages, MisenTestCase):
         lossless = self.tmp / "lossless.webp"
         Image.new("RGB", (300, 200), (30, 50, 90)).save(lossless, format="WEBP", lossless=True)
         self.assertTrue(visual_qa.plane1(lossless, {"image_kind": "card"})["ok"])
-
-    def test_gate_run_plane1_dispatches_to_visual_qa(self):
-        cut = self._save(self._watercolor(5), "cut.png")
-        result = gate.run_plane1("visual", cut, {"image_kind": "card"})
-        self.assertEqual((result["ok"], result["kind"]), (True, "visual"))
-        json.dumps(result)
 
 
 class PromptCanonTests(MisenTestCase):
@@ -1133,6 +1109,7 @@ class StudioGuardTests(MisenTestCase):
         code, report = self.run_cli_json("scene", "guard", "--graph", str(cfg_path), "--template-profile", str(profile_path),
                                          "--models-root", str(self.tmp), "--out", str(out))
         self.assertEqual(code, 0, report)
+        self.assertNotIn("environment", report)
         self.assertEqual(report["guards"]["1"], "fixed")
         self.assertFalse(json.loads(out.read_text(encoding="utf-8"))["nag"]["enabled"])
         code, report = self.run_cli_json("scene", "guard", "--graph", str(cfg_path), "--template-profile", str(profile_path),
@@ -1405,7 +1382,7 @@ class StudioPixelTests(MisenTestCase):
         master = self.tmp / "master.png"
         Image.new("RGB", (400, 600), (70, 90, 140)).save(master)
         before = rig.sha256_file(master)
-        receipt = studio_graph.compose_poster_cover(master, "Invented Title", self.tmp / "poster.png")
+        receipt = typeset.compose_poster_cover(master, "Invented Title", self.tmp / "poster.png")
         self.assertTrue(receipt["ok"])
         self.assertEqual(rig.sha256_file(master), before, "the text-free master is never modified")
         poster = np.asarray(Image.open(self.tmp / "poster.png").convert("RGB")).astype(int)
@@ -1415,9 +1392,9 @@ class StudioPixelTests(MisenTestCase):
         self.assertGreater(changed_rows.size, 0)
         self.assertGreaterEqual(changed_rows.min(), source.shape[0] // 2 - 1, "the title band stays in the lower half")
         with self.assertRaises(ValueError):
-            studio_graph.compose_poster_cover(master, "  ", self.tmp / "none.png")
+            typeset.compose_poster_cover(master, "  ", self.tmp / "none.png")
         with self.assertRaises(ValueError):
-            studio_graph.compose_poster_cover(master, "Title", self.tmp / "none.png", size=(400, 500))
+            typeset.compose_poster_cover(master, "Title", self.tmp / "none.png", size=(400, 500))
 
     def _rng_image(self, seed: int, shape=(64, 96, 3)):
         import numpy as np
@@ -1539,9 +1516,9 @@ class StudioPixelTests(MisenTestCase):
     def test_delivery_webp_is_lossless_vp8l_under_the_byte_cap(self):
         import numpy as np
 
-        art = np.zeros((96, 128, 3), dtype=np.uint8)
-        art[..., 0] = np.linspace(0, 255, 128, dtype=np.uint8)[None, :]
-        art[..., 1] = np.linspace(255, 0, 96, dtype=np.uint8)[:, None]
+        art = np.zeros((48, 64, 3), dtype=np.uint8)
+        art[..., 0] = np.linspace(0, 255, 64, dtype=np.uint8)[None, :]
+        art[..., 1] = np.linspace(255, 0, 48, dtype=np.uint8)[:, None]
         path = self._png("art.png", art)
         data, receipt = studio_graph.encode_webp(path)
         self.assertEqual(studio_graph.MAX_WEBP_BYTES, 4_850_000)
@@ -1558,7 +1535,7 @@ class StudioPixelTests(MisenTestCase):
         self.assertEqual(visual_qa.webp_delivery_errors(out, "card"), [])
         self.assertTrue(visual_qa.plane1(out, {"image_kind": "any"})["ok"])
 
-        noisy = self._png("noisy.png", self._rng_image(4, (128, 128, 3)))
+        noisy = self._png("noisy.png", self._rng_image(4, (20, 20, 3)))
         lossless_size = studio_graph.encode_webp(noisy)[1]["bytes"]
         capped, fallback = studio_graph.encode_webp(noisy, max_bytes=lossless_size - 1)
         self.assertEqual(fallback["webp_codec"], "VP8_size_capped")
@@ -1578,39 +1555,98 @@ class StudioPixelTests(MisenTestCase):
         self.assertEqual((code, report["ok"], report["webp_codec"]), (1, False, "VP8_size_capped"))
         self.assertFalse(capped_out.exists(), "the delivery gate writes nothing when the result is lossy")
 
-class SceneEnvironmentTests(MisenTestCase):
-    def _comfy(self, version: str) -> Path:
-        root = self.tmp / f"comfy_{version}"
-        root.mkdir()
-        (root / "comfyui_version.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
-        return root
+class SceneEnvironmentAndPlanTests(MisenTestCase):
+    def test_f01_standalone_anima_base_scene_plan_succeeds_without_ring1_or_comfy(self):
+        plan = {
+            "spec_hash": "a" * 64,
+            "template": "ANIMA_BASE",
+            "assets": [
+                {
+                    "asset_id": "cut_solo",
+                    "kind": "cut",
+                    "aspect": "3:2",
+                    "phase": "gate_a",
+                    "character": "1girl, solo, adult woman, 28 years old",
+                    "bg": "small lighthouse room at night",
+                },
+                {
+                    "asset_id": "cut_duo",
+                    "kind": "cut",
+                    "aspect": "3:2",
+                    "phase": "gate_a",
+                    "composition": "two_shot",
+                    "character": "1girl, 1boy, two adults talking",
+                    "regions": ["1girl on left, adult woman, 28 years old", "1boy on right, adult man, 32 years old"],
+                },
+            ],
+        }
+        plan_path = self.tmp / "plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        code, report = self.run_cli_json("scene", "plan", "--plan", str(plan_path), "--phase", "gate_a")
+        self.assertEqual(code, 0, report)
+        self.assertTrue(report["ok"])
+        self.assertEqual(set(report["graphs"]), {"cut_solo", "cut_duo"})
+        self.assertEqual(report["graphs"]["cut_solo"]["compose"]["class_type"], "KSampler")
+        self.assertIn("region_area_s1_0", report["graphs"]["cut_duo"])
 
-    def test_drift_compares_release_and_base_checkpoint(self):
-        from misen import scene_env
+    def test_comfy_client_render_finds_save_image_node_dynamically(self):
+        import asyncio
 
-        same = scene_env.environment_drift({}, comfy_root=self._comfy("0.47.4"))
-        self.assertEqual((same["status"], same["warnings"]), ("match", []))
-        newer = scene_env.environment_drift({}, comfy_root=self._comfy("0.48.0"))
-        self.assertEqual(newer["status"], "drift")
-        self.assertIn("0.48.0", newer["warnings"][0])
-        unknown = scene_env.environment_drift({}, comfy_root=None)
-        self.assertEqual(unknown["status"], "unknown")
-        models = self.tmp / "models"
-        (models / "diffusion_models").mkdir(parents=True)
-        (models / "diffusion_models" / "base.safetensors").write_bytes(b"x" * 10)
-        root = self._comfy("0.47.1")
-        profile = {"base_checkpoint": "base.safetensors", "measured_environment": {"base_checkpoint_bytes": 10}}
-        self.assertEqual(scene_env.environment_drift(profile, comfy_root=root, models=[models])["status"], "match")
-        profile["measured_environment"]["base_checkpoint_bytes"] = 11
-        self.assertEqual(scene_env.environment_drift(profile, comfy_root=root, models=[models])["status"], "drift")
-        import hashlib
+        class FakeResponse:
+            def __init__(self, status: int, body):
+                self.status = status
+                self._body = body
 
-        profile["measured_environment"] = {"base_checkpoint_sha256": hashlib.sha256(b"y" * 10).hexdigest()}
-        self.assertEqual(scene_env.environment_drift(profile, comfy_root=root, models=[models])["status"], "match",
-                         "hashing is opt-in because base checkpoints are large")
-        hashed = scene_env.environment_drift(profile, comfy_root=root, models=[models], check_hash=True)
-        self.assertEqual(hashed["status"], "drift")
-        self.assertEqual(scene_env.environment_drift(profile, comfy_root=root, models=[])["status"], "unknown")
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self):
+                return self._body
+
+            async def read(self):
+                return self._body
+
+        class FakeSession:
+            def __init__(self):
+                self.paths = []
+
+            def request(self, method, url, **kwargs):
+                self.paths.append((method, url))
+                if url.endswith("/prompt"):
+                    return FakeResponse(200, {"prompt_id": "job_123"})
+                if url.endswith("/history/job_123"):
+                    return FakeResponse(200, {
+                        "job_123": {
+                            "status": {"status_str": "success"},
+                            "outputs": {
+                                "out_node_99": {
+                                    "images": [{"filename": "out.png", "subfolder": "crack_batch", "type": "output"}]
+                                },
+                                "explicit_node": {
+                                    "images": [{"filename": "exp.png", "subfolder": "crack_batch", "type": "output"}]
+                                },
+                            },
+                        }
+                    })
+                if url.endswith("/view"):
+                    name = kwargs["params"]["filename"]
+                    return FakeResponse(200, b"PNG:" + name.encode("ascii"))
+                raise AssertionError(url)
+
+        graph = {
+            "sampler": {"class_type": "KSampler", "inputs": {}},
+            "out_node_99": {"class_type": "SaveImage", "inputs": {"images": ["sampler", 0]}},
+        }
+        session = FakeSession()
+        client = studio_graph.ComfyClient(session, "http://127.0.0.1:8188", lambda: None)
+        data = asyncio.run(client.render(graph))
+        self.assertEqual(data, b"PNG:out.png")
+
+        explicit = asyncio.run(client.render(graph, save_node="explicit_node"))
+        self.assertEqual(explicit, b"PNG:exp.png")
 
     def test_preflight_reports_each_missing_piece_with_a_fix(self):
         from misen import scene_env
@@ -1627,37 +1663,34 @@ class SceneEnvironmentTests(MisenTestCase):
 
         models = self.tmp / "models"
         models.mkdir()
-        root = self._comfy("0.47.4")
-        ready = scene_env.preflight(url="http://127.0.0.1:8188", visual_python=None, comfy_root=root,
-                                    models=[models], fetch=server("0.47.4"))
-        self.assertEqual(ready["checks"]["comfyui"]["version"], "0.47.4")
+        ready = scene_env.preflight(url="http://127.0.0.1:8188", visual_python=None, comfy_root=None,
+                                    models=[models], fetch=server("0.48.0"))
+        self.assertEqual(ready["checks"]["comfyui"]["version"], "0.48.0")
         self.assertTrue(ready["checks"]["studio_node"]["ok"])
-        self.assertEqual(ready["environment"]["status"], "match")
-        no_node = scene_env.preflight(url="http://x:1", visual_python=None, comfy_root=root, models=[models],
-                                      fetch=server("0.47.4", node=False))
+        self.assertNotIn("environment", ready)
+        no_node = scene_env.preflight(url="http://x:1", visual_python=None, comfy_root=None, models=[models],
+                                      fetch=server("0.48.0", node=False))
         self.assertFalse(no_node["ok"])
         self.assertIn("CrackStyleEngine", no_node["checks"]["studio_node"]["fix"])
-        drifted = scene_env.preflight(url="http://x:1", visual_python=None, comfy_root=root, models=[models],
-                                      fetch=server("0.49.0"))
-        self.assertEqual(drifted["environment"]["status"], "drift")
-        down = scene_env.preflight(url="http://x:1", visual_python=None, comfy_root=root,
+        down = scene_env.preflight(url="http://x:1", visual_python=None, comfy_root=None,
                                    models=[self.tmp / "absent"], fetch=offline)
         self.assertFalse(down["ok"])
         self.assertIn("start ComfyUI", down["checks"]["comfyui"]["fix"])
         self.assertFalse(down["checks"]["studio_node"]["ok"])
         self.assertFalse(down["checks"]["models_root"]["ok"])
 
-    def test_cli_template_show_guard_and_preflight_carry_environment(self):
+    def test_cli_template_show_and_preflight(self):
+        import urllib.request
+        from misen import scene_env
+
         code, report = self.run_cli_json("scene", "template-show", "ANIMA_BASE")
         self.assertEqual(code, 0)
-        self.assertIn(report["environment"]["status"], ("match", "drift", "unknown"))
-        cfg = self.tmp / "cfg.json"
-        cfg.write_text(json.dumps({"nag": {"enabled": False}}), encoding="utf-8")
-        code, report = self.run_cli_json("scene", "guard", "--graph", str(cfg), "--template-profile", "anima_base_clean")
-        self.assertEqual(code, 0, report)
-        self.assertIn("status", report["environment"])
-        code, report = self.run_cli_json("scene", "preflight", "--url", "http://127.0.0.1:9",
-                                         "--models-root", str(self.tmp / "absent"))
+        self.assertEqual(report["summary"]["profile_id"], "anima_base_clean")
+        self.assertNotIn("environment", report)
+        with unittest.mock.patch.object(urllib.request, "build_opener", side_effect=OSError("connection refused")), \
+                unittest.mock.patch("shutil.which", return_value=None):
+            code, report = self.run_cli_json("scene", "preflight", "--url", "http://127.0.0.1:9",
+                                             "--models-root", str(self.tmp / "absent"))
         self.assertEqual((code, report["ok"]), (1, False))
         self.assertIn("fix", report["checks"]["comfyui"])
 

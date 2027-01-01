@@ -11,16 +11,15 @@ Public sharing is blocked in code regardless of transport. Tests inject a transp
 """
 from __future__ import annotations
 
-import glob
-import hashlib
 import json
 import os
 import re
 import subprocess
 import tempfile
-import unicodedata
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+from misen import core_io
 
 CANONICAL_PACKS = ("P1_world", "P2_cast", "P3_plot", "P4_manuscript", "P5_system", "P6_style", "P7_visual",
                    "P8_decisions")
@@ -32,7 +31,6 @@ BACKENDS = ("local-markdown", "nlm")
 DEFAULT_BACKEND = "local-markdown"
 NLM_MIN_VERSION = (0, 19, 3)
 ALIAS_PREFIX = "misen-"
-# Client pre-checks below the server's ~3,500-character query rejection and the source excerpt cap.
 QUERY_MAX_CHARS = 3000
 VERIFY_SPAN_MAX_CHARS = 1800
 LOCAL_QUERY_LIMIT = 8
@@ -42,12 +40,11 @@ _UNSET = object()
 _RENDER_MARKUP_RE = re.compile(r"[\s#*>`_|\-]+")
 
 
-def _nfc(text: str) -> str:
-    return unicodedata.normalize("NFC", (text or "").replace("\r\n", "\n"))
+_nfc = core_io.nfc
 
 
 def _sha256(text: str) -> str:
-    return hashlib.sha256(_nfc(text).encode("utf-8")).hexdigest()
+    return core_io.sha256_bytes(_nfc(text).encode("utf-8"))
 
 
 def render_fingerprint(text: str) -> str:
@@ -222,7 +219,6 @@ class CanonVault:
         if not self._nlm_checked:
             self.require_nlm()
 
-    # manifest
     def load(self) -> dict:
         if not self.path.is_file():
             raise ValueError(f"vault manifest missing: {self.path} (run canon provision first)")
@@ -233,27 +229,16 @@ class CanonVault:
         return data
 
     def save(self, manifest: dict) -> None:
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".nlm_manifest.", suffix=".tmp", dir=str(self.work_dir))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(manifest, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        core_io.atomic_write_json(self.path, manifest)
 
     def share_public(self, *_args, **_kwargs):
         raise PermissionError("notebook_share_public is blocked in code; publishing a canon notebook is manual only")
 
-    # provision
     def provision(self, slug: str, title: str | None = None, now: datetime | None = None,
                   backend: str = DEFAULT_BACKEND) -> dict:
         if backend not in BACKENDS:
             raise ValueError(f"backend must be one of {BACKENDS}")
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_\-]*", slug or ""):
-            raise ValueError("slug must match [A-Za-z0-9][A-Za-z0-9_-]*")
+        core_io.validate_identifier(slug, "slug")
         manifest = self.load() if self.path.is_file() else None
         if manifest is not None and (backend == DEFAULT_BACKEND or manifest.get("notebook_id")):
             return {"ok": True, "created": False, "backend": manifest["backend"],
@@ -287,18 +272,37 @@ class CanonVault:
     def _pack_stubs(self) -> list[str]:
         folder = self.work_dir / "canon_packs"
         folder.mkdir(parents=True, exist_ok=True)
+        work_resolved = self.work_dir.resolve()
         created = []
         for pack in CANONICAL_PACKS:
-            target = folder / f"{pack}.md"
+            target = core_io.safe_resolve_under(work_resolved, Path("canon_packs") / f"{pack}.md", f"pack {pack}")
             if not target.exists():
-                target.write_text(f"# {pack}\n", encoding="utf-8")
-                created.append(str(target.relative_to(self.work_dir)))
+                core_io.atomic_write_text(target, f"# {pack}\n")
+                created.append(target.relative_to(work_resolved).as_posix())
         return created
 
-    # sync
     def _pack_files(self, manifest: dict, pack: str) -> list[Path]:
+        work_resolved = self.work_dir.resolve()
         patterns = (manifest.get("pack_sources") or {}).get(pack) or [f"canon_packs/{pack}.md"]
-        return sorted({Path(f) for pattern in patterns for f in glob.glob(str(self.work_dir / pattern))})
+        found: set[Path] = set()
+        for pattern in patterns:
+            if not isinstance(pattern, str) or not pattern.strip():
+                raise ValueError(f"pack {pack}: glob pattern must be a non-empty string")
+            if "\x00" in pattern:
+                raise ValueError(f"pack {pack}: NUL byte in glob pattern")
+            if pattern.startswith(("/", "\\")):
+                raise ValueError(f"pack {pack}: leading slash in glob pattern ({pattern!r})")
+            win_pat = PureWindowsPath(pattern)
+            if Path(pattern).anchor or win_pat.anchor or win_pat.drive:
+                raise ValueError(f"pack {pack}: drive/UNC anchor in glob pattern ({pattern!r})")
+            if ".." in Path(pattern).parts or ".." in win_pat.parts:
+                raise ValueError(f"pack {pack}: '..' is not allowed in glob pattern ({pattern!r})")
+            for match in sorted(work_resolved.glob(pattern)):
+                rel = match.relative_to(work_resolved)
+                resolved = core_io.safe_resolve_under(work_resolved, rel, f"pack {pack} source")
+                if resolved.is_file():
+                    found.add(resolved)
+        return sorted(found)
 
     def pack_body(self, manifest: dict, pack: str) -> str | None:
         files = self._pack_files(manifest, pack)
@@ -332,12 +336,14 @@ class CanonVault:
         sha = git_sha or self._git_sha()
         results = []
         for pack in selected:
-            body = self.pack_body(manifest, pack)
+            files = self._pack_files(manifest, pack)
             entry = manifest["packs"].setdefault(pack, {"active": None, "retired": []})
-            if body is None:
+            if not files:
                 results.append({"pack": pack, "status": "missing_source"})
                 continue
+            body = "\n\n".join(_nfc(f.read_text(encoding="utf-8-sig")).strip() for f in files) + "\n"
             digest = _sha256(body)
+            file_hashes = [core_io.sha256_file(f) for f in files]
             active = entry.get("active")
             if active and active.get("sha256") == digest and (active.get("source_id") or not remote):
                 results.append({"pack": pack, "status": "unchanged", "rev": active["rev"]})
@@ -347,8 +353,8 @@ class CanonVault:
             updated = _now_kst(now)
             text = self.header(pack, manifest["work_slug"], rev, sha, updated, active and active["rev"], digest) + body
             title = f"{pack} {rev}"
-            record = {"rev": rev, "git_sha": sha, "sha256": digest, "char_count": len(text), "title": title,
-                      "updated_kst": updated}
+            record = {"rev": rev, "git_sha": sha, "sha256": digest, "file_sha256s": file_hashes,
+                      "char_count": len(text), "title": title, "updated_kst": updated}
             if remote:
                 record = self._upload(manifest, entry, pack, rev, text, record)
             retired = None
@@ -397,7 +403,6 @@ class CanonVault:
             entry.setdefault("retired", []).append({**active, "status": "superseded", "retired_at": updated})
         return active["rev"]
 
-    # query
     def resolve_source_ids(self, packs: list[str] | None) -> tuple[list[str], dict]:
         manifest = self._checked_packs(packs)
         ids, missing = [], []
@@ -474,6 +479,7 @@ class CanonVault:
         terms = list(dict.fromkeys(t.casefold() for t in re.findall(r"\w+", _nfc(question)) if len(t) >= 2))
         if not terms:
             raise ValueError("the question has no searchable terms")
+        work_resolved = self.work_dir.resolve()
         hits, missing = [], []
         for pack in packs:
             files = self._pack_files(manifest, pack)
@@ -482,11 +488,12 @@ class CanonVault:
                 continue
             rev = (manifest["packs"].get(pack, {}).get("active") or {}).get("rev")
             for path in files:
+                rel_file = path.relative_to(work_resolved).as_posix()
                 for number, line in enumerate(_nfc(path.read_text(encoding="utf-8-sig")).splitlines(), start=1):
                     folded = line.casefold()
                     matched = [t for t in terms if t in folded or (len(t) >= 3 and t[:-1] in folded)]
                     if matched:
-                        hits.append({"pack_id": pack, "rev": rev, "file": path.relative_to(self.work_dir).as_posix(),
+                        hits.append({"pack_id": pack, "rev": rev, "file": rel_file,
                                      "line": number, "text": line.strip()[:300], "terms": matched})
         if missing:
             raise ValueError(f"no local files for packs {missing}")
@@ -494,7 +501,6 @@ class CanonVault:
         return {"ok": True, "backend": DEFAULT_BACKEND, "answer": None, "packs": list(packs), "terms": terms,
                 "matches": hits[:max(1, limit)], "total_matches": len(hits)}
 
-    # verify-span
     def verify_span(self, span: str, packs: list[str] | None = None, remote: bool = False) -> dict:
         span = _nfc(span).strip()
         if not span:
@@ -505,12 +511,13 @@ class CanonVault:
         if remote and manifest["backend"] != "nlm":
             raise ValueError("--remote needs the nlm backend (canon provision --backend nlm)")
         selected = packs or list(CANONICAL_PACKS)
+        work_resolved = self.work_dir.resolve()
         local = []
         for pack in selected:
             for path in self._pack_files(manifest, pack):
                 offset = _nfc(path.read_text(encoding="utf-8-sig")).find(span)
                 if offset >= 0:
-                    local.append({"pack": pack, "file": str(path.relative_to(self.work_dir)), "offset": offset})
+                    local.append({"pack": pack, "file": path.relative_to(work_resolved).as_posix(), "offset": offset})
         remote_result = None
         if remote:
             ids, manifest = self.resolve_source_ids(selected)
@@ -524,7 +531,6 @@ class CanonVault:
         return {"ok": verdict == "exact_match", "span_chars": len(span), "local_matches": local,
                 "remote": remote_result, "verdict": verdict}
 
-    # retire-cleanup
     def retire_cleanup(self, confirm: bool = False) -> dict:
         manifest = self.load()
         plan = [(pack, old) for pack, entry in manifest["packs"].items() for old in entry.get("retired") or []
@@ -542,7 +548,6 @@ class CanonVault:
         self.save(manifest)
         return {"ok": True, "deleted": listing}
 
-    # studio-export
     def studio_export(self, artifact: str, packs: list[str] | None = None, spoiler_safe: bool = False,
                       confirm: bool = False, prompt: str | None = None, title: str | None = None) -> dict:
         if artifact not in STUDIO_ARTIFACTS:
@@ -605,8 +610,7 @@ def _cmd(args) -> int:
         result, code = {"ok": False, "errors": [str(exc)]}, 1
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(text + "\n", encoding="utf-8")
+        core_io.atomic_write_text(args.report, text + "\n")
     print(text)
     if code is not None:
         return code

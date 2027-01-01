@@ -1,32 +1,25 @@
 # Dialogue and subtext (M4)
 
-Command: `python "<skill_dir>/scripts/misen.py" prose dialogue <file> --speakers A,B`; flags in `--help`. Card fields come from `dialogue{surface_topic, under_topic, register, taboo_terms, release_line, tactics}` and `submerged_facts[]`.
+```text
+python "<skill_dir>/scripts/misen.py" prose dialogue drafts/S03.md --cards scene_cards.json [--speakers 하람,무진]
+```
 
-## Gates
+## Deterministic Gates & Voice Axes
 
-| Card field | Gate | Tier |
+| Field / Gate | Tier | Requirement & Failure Fix |
 |---|---|---|
-| `submerged_facts[].forbidden_surface_phrases` | a hit inside double-quoted dialogue is a leak (narration goes to the reviewer, not the counter) | HARD |
-| `taboo_terms` | zero hits except in `release_line` | HARD |
-| `surface_topic`, `under_topic` | different nouns | card gate |
-| `register` | one per work: realistic, stylized, heightened or snap; adverbial speech tags ("said coldly") are counted | STYLE |
-| `tactics` | two or more kinds per speaker per scene: deflect, probe, silence, change terms, interrupt, bait, concede-then-claim, shift topic, blame | card gate |
-| voice print | names removed, each line attributed to the nearest speaker centroid; must meet the floor when two speakers have enough lines | HARD |
+| `submerged_facts[].forbidden_surface_phrases` | `HARD` | `0` hits in quoted dialogue -> move fact into prop act or evasion |
+| `dialogue.taboo_terms` | `HARD` | `0` hits outside `dialogue.release_line` -> cut or defer to release beat |
+| `present_cast_dialogue_leak` | `HARD` | Absent cast speaks `0` lines -> remove speaker or update `present_cast` |
+| `adverbial_speech_tags_per_1k` | `STYLE` | `<= 1.0/1k` (`"차갑게 말했다"`) -> replace with physical beat before quote |
+| `M4.tactics_per_speaker` | `CAL` | `>= 2` tactics/speaker/scene (`회피`, `떠보기`, `침묵`, `조건 변경`, `말 자르기`, `미끼`) |
+| `voice_attribution_accuracy` / `ending_js_distance` | `ADVISOR` | Blind centroid accuracy `>= 0.80`, ending JS `>= 0.25` across 4+ lines |
 
-Voice print axes: speech level and ending distribution, phrase length and breath, evasion pattern, lexical class and metaphor source, silence substitutes (action, ellipsis, dash). Ending particles weigh most.
+## Contrastive Voice Separation
 
-## Fixes that worked
-
-- Attribution at 0.45 was fixed by placing two action beats of the speaker before the line and changing one speaker's speech level (반말 vs 존댓말 vs 하오체).
-- Repeated vocative openings make attribution lean on names; vary them before touching wording.
-- Replace trait adjectives ("cold", "kind") with conditional action rules when shaping voice and tactic choices (`craft-principles.md`).
-
-| Failure | Action |
-|---|---|
-| hidden-fact leak, taboo hit | move the fact into a prop act or an evasion tactic; taboo only in the release line |
-| voice attribution | action beat before the line; change one speech level |
+- **5 voice axes**: speech level/ending particles (strongest weight `0.5`), clause length, evasion habit, lexicon/metaphor source, silence substitute (prop action vs `…` vs `—`).
+- **Pre-quote beat**: Place 1-2 speaker-specific physical beats before an unlabelled quote; vary vocative openings.
 
 ## NEVER
 
-- Explain subtext in narration ("it was in fact..."): the reviewer flags it as the same leak.
-- Humanize or rewrite quoted dialogue during a narration polish: attribution and leak counts change under you.
+- Paraphrase hidden subtext in narration (`"사실 그 말은..."`) or run narration humanizers over quoted dialogue.

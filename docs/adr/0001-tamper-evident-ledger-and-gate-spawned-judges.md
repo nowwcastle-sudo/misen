@@ -1,31 +1,27 @@
-# ADR-0001: Tamper-evident ledger and gate-spawned judges
+# ADR-0001: Lightweight local project state (`.misen.json` and `state.json`)
 
-Status: Accepted
+Status: Accepted (1.1.0 clean-core architecture)
 
 ## Context
 
-misen coordinates producer agents that write chapters and images, and reviewers that judge them. If the agent that wrote a draft can also record that the draft passed, the check proves nothing. A producer can edit a status file, copy a file into an approved folder, report its own deterministic checks, or ask for as many judgments as it takes to get one pass.
-
-No secret kept on disk separates a producer from the gate when both run as the same operating-system user in the same shell. A design that claims otherwise hands out false assurance.
+misen coordinates producer agents that write chapters and images, read-only reviewers, deterministic craft/graph/compile checks, and an owner who approves what ships. Running heavy cryptographic ledgers, multi-process judge spawning, and SSH signature ceremonies in the same local user shell adds high operational friction without preventing a same-user process from modifying local files.
 
 ## Decision
 
-The realistic goal is: **mistakes and drift cannot cross the gate; a deliberate bypass shows up at release signing.**
+Keep local production tracking simple, fast, atomic, and deterministic, while keeping optional power workflows (`scene stage`, `scene colab`, `--backend nlm`, `scene guard`) available on demand:
 
-1. **Append-only hash-chained ledger.** Every gate event is one line holding its sequence number, event type, beat, payload, the hash of the preceding entry and its own hash. Verification recomputes the chain from the first entry and fails on any edit, deletion or reordering. The ledger is owned by the gate, guarded by a lock file, and lives outside the project's draft and approved folders.
-2. **Promotion is a ledger record, not a file copy.** The approved folder is a view rebuilt from the ledger. Files placed there by hand are deleted on the next rebuild, and targets read approved content only through the ledger.
-3. **Frozen submissions.** The gate copies the candidate's exact bytes to a content-addressed read-only object and runs the deterministic checks (Plane 1) on that copy. A producer's own report of those checks is never used.
-4. **Sealed contracts.** Sealing records the contract with a digest of the effective configuration: rights policy, genre profile, template profile, pre-registered craft exceptions and the operator key fingerprint. If any of these change, submission and judging refuse until the contract is sealed again. Sealing again never resets attempt counts and never raises a limit.
-5. **Attempts are counted from the ledger.** The count per beat is the number of frozen submissions recorded for it, so it survives re-sealing. Exhausting it quarantines the beat, and re-sealing does not lift that. Changing the limits for a quarantined beat is an owner decision, not a producer action.
-6. **Judges are spawned by the gate.** There is no command by which a producer records a verdict. The gate builds a blind bundle from the frozen object, the sealed contract and the public rubric, starts a stateless judge process, validates its reply against the verdict schema, and records the runner's executable path and hash, exit code and reported model. Multiple review angles aggregate so that one blocker rejects.
-7. **Canary before trust.** A judge configuration (runner hash, model, rubric hash) must first reject a known-defective probe. The result is cached by that key.
-8. **Provenance on every verdict.** `gate-spawned` verdicts release normally. A verdict reported by a host session is recorded as `host-reported`; it allows preview but cannot release without the owner's signature.
-9. **Two integrity levels.** Chapters and cuts are protected by the ledger chain, which detects tampering. A release additionally requires either gate-spawned passes for every required beat, or the owner's Ed25519 signature over the ledger head (an SSH signature in a dedicated namespace). The gate holds only the public key; its fingerprint is pinned in the project manifest so swapping the rig is detectable.
+1. **Lightweight project manifest and beat state (`misen/project_state.py`).**
+   - `<project>/.misen.json` (`schema: misen_project/1`) holds work metadata (`work_slug`, `mode`, `release_track`, `genre_profile`, `template_id`, `created_utc`).
+   - `<project>/state.json` (`schema: misen_state/1`) records beat status (`kind`, `status`, `path`, `sha256`, `updated_utc`).
+2. **Atomic I/O and junction-safe path confinement (`misen/core_io.py`).** Every state update writes atomically via temp-file + `os.replace`, validates identifiers against `[A-Za-z0-9_-]+`, and confines beat paths inside `<project>` via `safe_resolve_under`.
+3. **Deterministic verification before promotion and release.**
+   - Producers draft into `drafts/` and run `misen prose`, `misen crack` (including `crack simulate`), `misen scene guard`, and `misen scene qa` checks.
+   - `misen project approve --project <dir> --beat <id> --kind prose|visual --file <path>` records the beat's relative path and 1 MiB chunk-streamed SHA-256 digest in `state.json`.
+   - `misen release --project <dir> --target novel|crack` reads approved beats from `state.json`, re-verifies every file's path confinement and SHA-256 digest, and compiles the target locally without publishing.
+4. **Read-only host review.** `agents/prose-critic.md` and `agents/visual-judge.md` (synced from `misen/roles/*.md`) stay read-only advisory reviewers; owner checkpoints remain explicit before costly stages.
 
 ## Consequences
 
-- Day-to-day work needs no confirmation. The owner signs once per release, and only when a pass was not gate-spawned.
-- Forging a pass requires editing the ledger (detected), replacing a stored object (hash mismatch), or replacing the judge executable. The last one is not preventable by a same-user process; it appears in the release audit because the runner hash is in the ledger.
-- Cost is bounded: judge calls per beat are capped from the ledger.
-- Harnesses without a headless judge runner can still produce work, but their verdicts cannot release alone.
-- The gate does not claim to stop a hostile process with the user's full privileges. That threat is accepted and surfaced, not hidden.
+- Zero external judge-runner dependencies or key-signing setup are required to run a full production.
+- Every state write is atomic and every approved beat is verified by SHA-256 at release time.
+- Default workflows require zero Blender/Colab/NLM setup, while optional power tools remain available when opted in.
