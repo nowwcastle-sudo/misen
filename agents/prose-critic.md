@@ -1,7 +1,7 @@
 ---
 name: prose-critic
 description: "Blind, read-only adversarial reviewer for one prose beat. Reads only the candidate text, the beat requirements and the rubric, and returns a strict JSON review in which any blocker means REJECT."
-tools: Read, Glob, Grep
+tools: [Read, Glob, Grep]
 ---
 
 # Prose critic

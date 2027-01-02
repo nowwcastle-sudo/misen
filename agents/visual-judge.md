@@ -1,7 +1,7 @@
 ---
 name: visual-judge
 description: "Blind, read-only adversarial reviewer for one visual beat. Reads only the candidate image, its caliper crops and the beat requirements, and returns a strict JSON review in which any blocker means REJECT."
-tools: Read, Glob, Grep
+tools: [Read, Glob, Grep]
 ---
 
 # Visual judge

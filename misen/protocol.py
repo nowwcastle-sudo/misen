@@ -15,7 +15,7 @@ from misen import core_io, rig
 
 ROLES = ("showrunner", "canon-architect", "prose-author", "visual-artisan", "prose-critic", "visual-judge")
 AGENT_ROLES = tuple(role for role in ROLES if role != "showrunner")
-READ_ONLY_TOOLS = "Read, Glob, Grep"
+READ_ONLY_TOOLS = "[Read, Glob, Grep]"
 AGENTS_DIR = "agents"
 
 
