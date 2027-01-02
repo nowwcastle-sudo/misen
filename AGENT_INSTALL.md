@@ -11,7 +11,7 @@ Ask the user which harnesses and which path before installing anything.
 
 ## Prerequisites
 
-- Python 3.10 or newer on `PATH` (`python --version`).
+- Python 3.11 or newer on `PATH` (`python --version`).
 - The harness CLIs you want to install into, when they have one: `claude`, `codex`. Antigravity and Hermes are installed by copying a folder.
 - Optional, for pixel commands: Pillow and numpy in the current interpreter (`pip install ".[visual]"` from the source folder), or a visual interpreter configured in the rig as `python.visual`.
 
