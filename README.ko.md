@@ -6,7 +6,7 @@
 
 misen(미장센)은 한국어 산문 공예, 다중 턴 스토리챗 패키지, 장면 일러스트를 함께 제작하는 AI 네이티브 창작 스튜디오입니다. 코딩 에이전트 하네스(Claude Code, Codex, Antigravity, Hermes) 안에서 스킬 세 개와 순수 파이썬 명령줄 하나로 동작하며, 원자적 로컬 상태(`.misen.json` 및 `state.json`)로 기획·퇴고·승인·출시를 관리합니다.
 
-현재 버전 `v1.1.0` · MIT-NC 라이선스 · Python 3.10+ · 로컬 우선: 사용자가 명시적으로 허용하지 않으면 작품 내용은 이 PC 밖으로 나가지 않습니다([PRIVACY.md](PRIVACY.md))
+현재 버전 `v1.1.1` · MIT-NC 라이선스 · Python 3.10+ · 로컬 우선: 사용자가 명시적으로 허용하지 않으면 작품 내용은 이 PC 밖으로 나가지 않습니다([PRIVACY.md](PRIVACY.md))
 
 정본 저장소: <https://github.com/nowwcastle-sudo/misen>. PyPI에는 배포하지 않으며(`Private :: Do Not Upload`), 에이전트 플러그인으로 바로 설치해 사용합니다([설치](#설치) 또는 [AGENT_INSTALL.md](AGENT_INSTALL.md)).
 
@@ -30,7 +30,7 @@ misen(미장센)은 한국어 산문 공예, 다중 턴 스토리챗 패키지, 
 
 ## 설치
 
-`PATH`에 **Python 3.10 이상**이 필요합니다(릴리스 태그 `v1.1.0`).
+`PATH`에 **Python 3.10 이상**이 필요합니다(릴리스 태그 `v1.1.1`).
 
 하네스마다 경로를 **하나만** 선택하세요. GitHub 마켓플레이스(Claude Code, Codex) **또는** 로컬 클론 후 `python -m misen install`(4개 하네스 전체 지원) 중 하나를 씁니다. 같은 하네스에 두 방식을 중복 적용하지 마세요(GitHub 마켓플레이스가 등록되어 있으면 `misen install`이 충돌을 막기 위해 중단합니다).
 
@@ -39,21 +39,21 @@ misen(미장센)은 한국어 산문 공예, 다중 턴 스토리챗 패키지, 
 Claude Code:
 
 ```text
-/plugin marketplace add nowwcastle-sudo/misen#v1.1.0
+/plugin marketplace add nowwcastle-sudo/misen#v1.1.1
 /plugin install misen@misen
 ```
 
 Codex:
 
 ```text
-codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.0
+codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.1
 codex plugin add misen@misen
 ```
 
 ### 2. 로컬 클론 (Claude Code · Codex · Antigravity · Hermes)
 
 ```text
-git clone --branch v1.1.0 https://github.com/nowwcastle-sudo/misen.git
+git clone --branch v1.1.1 https://github.com/nowwcastle-sudo/misen.git
 cd misen
 python -m misen install --agents claude,codex,antigravity,hermes --dry-run
 python -m misen install --agents claude,codex,antigravity,hermes
@@ -65,7 +65,7 @@ Antigravity와 Hermes는 이 관리 폴더 복사 경로로 설치합니다. `--
 ### 3. AI 에이전트에게 설치 맡기기
 
 ```text
-misen을 설치해 줘. https://raw.githubusercontent.com/nowwcastle-sudo/misen/v1.1.0/AGENT_INSTALL.md 를 읽고 단계대로 따라 해. 어느 하네스에 어떤 경로로 설치할지 먼저 묻고, 끝나면 doctor 출력을 보여 줘.
+misen을 설치해 줘. https://raw.githubusercontent.com/nowwcastle-sudo/misen/v1.1.1/AGENT_INSTALL.md 를 읽고 단계대로 따라 해. 어느 하네스에 어떤 경로로 설치할지 먼저 묻고, 끝나면 doctor 출력을 보여 줘.
 ```
 
 설치 후 하네스 세션을 다시 시작하고 `misen-prose` 스킬로 작품을 시작합니다.

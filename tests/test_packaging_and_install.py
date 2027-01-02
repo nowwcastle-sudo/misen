@@ -168,7 +168,7 @@ class ProtocolTests(MisenTestCase):
             keys = [line.partition(":")[0] for line in head[1:]]
             if role in READ_ONLY_ROLES:
                 self.assertEqual(keys, ["name", "description", "tools"], role)
-                self.assertIn("tools: Read, Glob, Grep", head)
+                self.assertIn("tools: [Read, Glob, Grep]", head)
             else:
                 self.assertEqual(keys, ["name", "description"], role)
             self.assertIn(f"name: {role}", head)

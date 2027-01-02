@@ -6,7 +6,7 @@
 
 misen (mise-en-scene) is an AI-native creative studio for Korean prose, multi-turn story-chat packages, and illustrated scene plates. It runs inside coding-agent harnesses (Claude Code, Codex, Antigravity, and Hermes) as three focused skills plus one pure-Python command line, backed by atomic local project state (`.misen.json` and `state.json`).
 
-Current version `v1.1.0` · MIT-NC license · Python 3.10+ · Local-first: nothing leaves your machine unless you explicitly opt in (see [PRIVACY.md](PRIVACY.md))
+Current version `v1.1.1` · MIT-NC license · Python 3.10+ · Local-first: nothing leaves your machine unless you explicitly opt in (see [PRIVACY.md](PRIVACY.md))
 
 Source: <https://github.com/nowwcastle-sudo/misen>. The package is not published to PyPI (`Private :: Do Not Upload`); install it directly as an agent plugin (see [Install](#install) or [AGENT_INSTALL.md](AGENT_INSTALL.md)).
 
@@ -30,7 +30,7 @@ Ask for a whole work ("make me a story chat" or "plan a ten-chapter mystery") an
 
 ## Install
 
-Requires **Python 3.10 or newer** on `PATH` (release tag `v1.1.0`).
+Requires **Python 3.10 or newer** on `PATH` (release tag `v1.1.1`).
 
 Pick **one** path per harness: the GitHub marketplace (Claude Code, Codex) **or** a local clone installed with `python -m misen install` (all four harnesses). Do not combine both for the same harness — `misen install` refuses a `misen` marketplace already registered from GitHub.
 
@@ -39,21 +39,21 @@ Pick **one** path per harness: the GitHub marketplace (Claude Code, Codex) **or*
 In Claude Code:
 
 ```text
-/plugin marketplace add nowwcastle-sudo/misen#v1.1.0
+/plugin marketplace add nowwcastle-sudo/misen#v1.1.1
 /plugin install misen@misen
 ```
 
 In Codex:
 
 ```text
-codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.0
+codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.1
 codex plugin add misen@misen
 ```
 
 ### 2. Local clone (Claude Code, Codex, Antigravity, Hermes)
 
 ```text
-git clone --branch v1.1.0 https://github.com/nowwcastle-sudo/misen.git
+git clone --branch v1.1.1 https://github.com/nowwcastle-sudo/misen.git
 cd misen
 python -m misen install --agents claude,codex,antigravity,hermes --dry-run
 python -m misen install --agents claude,codex,antigravity,hermes
@@ -65,7 +65,7 @@ Antigravity and Hermes install exclusively via this managed folder copy. Pass on
 ### 3. Ask your AI agent
 
 ```text
-Install misen for me. Read https://raw.githubusercontent.com/nowwcastle-sudo/misen/v1.1.0/AGENT_INSTALL.md and follow it step by step. Ask me which harnesses to install into and which path to use, and show me the doctor output at the end.
+Install misen for me. Read https://raw.githubusercontent.com/nowwcastle-sudo/misen/v1.1.1/AGENT_INSTALL.md and follow it step by step. Ask me which harnesses to install into and which path to use, and show me the doctor output at the end.
 ```
 
 Restart the harness session after installing, then begin a project with the `misen-prose` skill.
