@@ -1115,7 +1115,10 @@ class CheckSkipsTest(MisenTestCase):
         self.assertIn('--allow-reason "visual extras"', workflow)
         self.assertEqual(workflow.count("--max-skips 0"), 2)
         self.assertIn(".[visual]", workflow)
-        self.assertIn("leak_gate.py --all --history --check-png-chunks", workflow)
+        self.assertEqual(workflow.count("leak_gate.py --all --check-png-chunks"), 2)
+        self.assertEqual(workflow.count("leak_gate.py --history --check-png-chunks"), 2)
+        self.assertEqual(workflow.count("ref: ${{ github.event.pull_request.head.sha || github.sha }}"), 2)
+        self.assertEqual(workflow.count("working-directory: history-check"), 2)
         self.assertIn("verify_release.py", workflow)
         self.assertNotIn("claude plugin validate", workflow)
 
