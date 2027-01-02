@@ -541,6 +541,38 @@ class GitScopeTest(LeakGateCase):
         self.commit("first", env={"GIT_AUTHOR_EMAIL": fragments("12345+name", "@", "users.noreply.github.com")})
         self.assertEqual(self.gate("--history")[0], 0)
 
+    def test_github_web_commits_exempt_author_email_but_scan_body(self):
+        self.init()
+        gh_env = {
+            "GIT_AUTHOR_NAME": "maintainer",
+            "GIT_AUTHOR_EMAIL": EMAIL,
+            "GIT_COMMITTER_NAME": "GitHub",
+            "GIT_COMMITTER_EMAIL": fragments("noreply", "@", "github.com"),
+        }
+        self.write("a.txt", "one\n")
+        self.commit("Merge pull request #1 from org/feat", env=gh_env)
+        self.write("b.txt", "two\n")
+        self.commit("fix(agents): emit YAML list (#3)\n\nCo-authored-by: bot <bot@users.noreply.invalid>", env=gh_env)
+        self.write("c.txt", "three\n")
+        self.commit('Revert "fix(agents): emit YAML list (#3)"', env=gh_env)
+        self.assertEqual(self.gate("--history")[0], 0)
+        self.write("d.txt", "four\n")
+        self.commit(f"fix: squash with leaked trailer (#4)\n\nCo-authored-by: Jane <{EMAIL}>", env=gh_env)
+        code, report, raw = self.gate("--history")
+        self.assertEqual((code, self.rules(report)), (1, {"email_address"}))
+        self.assertNotIn(EMAIL, raw)
+
+    def test_non_github_committer_still_flags_author_email(self):
+        self.init()
+        self.write("a.txt", "one\n")
+        self.commit("fix: local commit (#9)", env={
+            "GIT_AUTHOR_EMAIL": EMAIL,
+            "GIT_COMMITTER_NAME": "GitHub",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        })
+        code, report, _ = self.gate("--history")
+        self.assertEqual((code, self.rules(report)), (1, {"commit_email"}))
+
     def test_real_git_staged_and_history_e2e(self):
         self.init(real=True)
         self.write("old.txt", f"contact {EMAIL}\n")

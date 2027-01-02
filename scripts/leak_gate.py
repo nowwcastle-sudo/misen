@@ -418,12 +418,11 @@ def scan_commit_meta(scanner: Scanner, root: Path) -> None:
         if len(fields) < 6:
             continue
         commit = fields[0][:12]
-        gh_pr_merge = (
+        gh_web_commit = (
             fields[3] == "GitHub"
             and fields[4].lower() == "noreply@github.com"
-            and fields[5].lstrip().startswith("Merge ")
         )
-        emails = (fields[4],) if gh_pr_merge else (fields[2], fields[4])
+        emails = (fields[4],) if gh_web_commit else (fields[2], fields[4])
         for email in emails:
             if "@" in email and not email_allowed(email):
                 scanner.hit("history", "<commit>", 0, "commit_email", redact(email), commit=commit)
