@@ -1,10 +1,10 @@
 # Agent install guide
 
-For an agent installing misen on behalf of a user. The canonical source is <https://github.com/nowwcastle-sudo/misen> (release tag `v1.1.1`).
+For an agent installing misen on behalf of a user. The canonical source is <https://github.com/nowwcastle-sudo/misen> (release tag `v1.1.2`).
 
 Pick one path per harness and do not combine them for the same harness:
 
-- **GitHub marketplace** (Claude Code, Codex only): Claude Code `/plugin marketplace add nowwcastle-sudo/misen#v1.1.1` then `/plugin install misen@misen`; Codex `codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.1` then `codex plugin add misen@misen`. Stop there for those harnesses.
+- **GitHub marketplace** (Claude Code, Codex only): Claude Code `/plugin marketplace add nowwcastle-sudo/misen#v1.1.2` then `/plugin install misen@misen`; Codex `codex plugin marketplace add nowwcastle-sudo/misen --ref v1.1.2` then `codex plugin add misen@misen`. Stop there for those harnesses.
 - **Local clone** (all four harnesses, required for Antigravity and Hermes): follow the steps below. `misen install` refuses a `misen` marketplace that was registered from GitHub; remove that registration first or keep the GitHub path for that harness.
 
 Ask the user which harnesses and which path before installing anything.
@@ -19,14 +19,14 @@ Ask the user which harnesses and which path before installing anything.
 
 0. Get the source and enter it (the folder that contains `plugin.json` and `misen/`):
    ```text
-   git clone --branch v1.1.1 https://github.com/nowwcastle-sudo/misen.git
+   git clone --branch v1.1.2 https://github.com/nowwcastle-sudo/misen.git
    cd misen
    ```
 1. Check the source runs:
    ```text
    python -m misen --version
    ```
-   Expected: `misen 1.1.1`.
+   Expected: `misen 1.1.2`.
 2. Preview the plan. Nothing is changed:
    ```text
    python -m misen install --agents claude,codex,antigravity,hermes --dry-run
