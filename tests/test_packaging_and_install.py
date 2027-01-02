@@ -132,7 +132,7 @@ class ManifestTests(MisenTestCase):
 
     def test_pyproject_declares_packaging(self) -> None:
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertRegex(text, r'(?m)^requires-python\s*=\s*">=3\.10"')
+        self.assertRegex(text, r'(?m)^requires-python\s*=\s*">=3\.11"')
         self.assertRegex(text, r"(?m)^dependencies\s*=\s*\[\]")
         self.assertRegex(text, r'(?m)^dynamic\s*=\s*\["version"\]')
         self.assertRegex(text, r'(?m)^version\s*=\s*\{attr\s*=\s*"misen\.__version__"\}')
