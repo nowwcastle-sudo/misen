@@ -6,7 +6,7 @@
 
 misen (mise-en-scene) is an AI-native creative studio for Korean prose, multi-turn story-chat packages, and illustrated scene plates. It runs inside coding-agent harnesses (Claude Code, Codex, Antigravity, and Hermes) as three focused skills plus one pure-Python command line, backed by atomic local project state (`.misen.json` and `state.json`).
 
-Current version `v1.1.2` · MIT-NC license · Python 3.10+ · Local-first: nothing leaves your machine unless you explicitly opt in (see [PRIVACY.md](PRIVACY.md))
+Current version `v1.1.2` · MIT-NC license · Python 3.11+ · Local-first: nothing leaves your machine unless you explicitly opt in (see [PRIVACY.md](PRIVACY.md))
 
 Source: <https://github.com/nowwcastle-sudo/misen>. The package is not published to PyPI (`Private :: Do Not Upload`); install it directly as an agent plugin (see [Install](#install) or [AGENT_INSTALL.md](AGENT_INSTALL.md)).
 
@@ -30,7 +30,7 @@ Ask for a whole work ("make me a story chat" or "plan a ten-chapter mystery") an
 
 ## Install
 
-Requires **Python 3.10 or newer** on `PATH` (release tag `v1.1.2`).
+Requires **Python 3.11 or newer** on `PATH` (release tag `v1.1.2`).
 
 Pick **one** path per harness: the GitHub marketplace (Claude Code, Codex) **or** a local clone installed with `python -m misen install` (all four harnesses). Do not combine both for the same harness — `misen install` refuses a `misen` marketplace already registered from GitHub.
 

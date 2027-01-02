@@ -708,7 +708,7 @@ def build_pep427_wheel(source: Path, out_dir: Path) -> Path:
         f"Name: {name}",
         f"Version: {version}",
         f"Summary: {project.get('description', '')}",
-        f"Requires-Python: {project.get('requires-python', '>=3.10')}",
+        f"Requires-Python: {project.get('requires-python', '>=3.11')}",
     ]
     included[f"{dist_info}/METADATA"] = ("\n".join(meta_lines) + "\n").encode("utf-8")
     included[f"{dist_info}/WHEEL"] = (
