@@ -412,6 +412,17 @@ def scan_history(scanner: Scanner, root: Path, commit_meta: bool) -> None:
 
 def scan_commit_meta(scanner: Scanner, root: Path) -> None:
     """Author and committer identities plus commit messages go through the same detectors."""
+    # Older public history already contains GitHub-authored metadata under the
+    # previous policy. Do not rewrite it automatically; report its count while
+    # enforcing the full identity check on every commit outside that fixed history.
+    baseline = "1db8cb499fd5821dff8abe3c5745cdf2c74cb3be"  # v1.1.2
+    try:
+        historical = set(git(root, "rev-list", baseline).decode("ascii").splitlines())
+        if baseline not in historical:
+            historical = set()
+    except InputError:
+        historical = set()  # an unavailable baseline never grants an exception
+    scanner.counts["historical_author_metadata"] = 0
     raw = git(root, "log", "--all", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x01")
     for record in raw.decode("utf-8", "replace").split("\x01"):
         fields = record.strip("\n").split("\x00")
@@ -422,10 +433,12 @@ def scan_commit_meta(scanner: Scanner, root: Path) -> None:
             fields[3] == "GitHub"
             and fields[4].lower() == "noreply@github.com"
         )
-        emails = (fields[4],) if gh_web_commit else (fields[2], fields[4])
-        for email in emails:
+        for role, email in (("author", fields[2]), ("committer", fields[4])):
             if "@" in email and not email_allowed(email):
-                scanner.hit("history", "<commit>", 0, "commit_email", redact(email), commit=commit)
+                if role == "author" and gh_web_commit and fields[0] in historical:
+                    scanner.counts["historical_author_metadata"] += 1
+                else:
+                    scanner.hit("history", "<commit>", 0, "commit_email", redact(email), commit=commit)
         for index, line in enumerate("\n".join([fields[1], fields[3], *fields[5:]]).splitlines(), start=1):
             for rule, match in text_findings(line, scanner.denylist):
                 scanner.hit("history", "<commit>", index, rule, match, commit=commit)

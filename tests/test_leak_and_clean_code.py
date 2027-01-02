@@ -541,7 +541,7 @@ class GitScopeTest(LeakGateCase):
         self.commit("first", env={"GIT_AUTHOR_EMAIL": fragments("12345+name", "@", "users.noreply.github.com")})
         self.assertEqual(self.gate("--history")[0], 0)
 
-    def test_github_web_commits_exempt_author_email_but_scan_body(self):
+    def test_new_github_web_commits_still_scan_author_email_and_body(self):
         self.init()
         gh_env = {
             "GIT_AUTHOR_NAME": "maintainer",
@@ -555,11 +555,14 @@ class GitScopeTest(LeakGateCase):
         self.commit("fix(agents): emit YAML list (#3)\n\nCo-authored-by: bot <bot@users.noreply.invalid>", env=gh_env)
         self.write("c.txt", "three\n")
         self.commit('Revert "fix(agents): emit YAML list (#3)"', env=gh_env)
-        self.assertEqual(self.gate("--history")[0], 0)
+        code, report, raw = self.gate("--history")
+        self.assertEqual((code, self.rules(report)), (1, {"commit_email"}))
+        self.assertEqual(report["scanned"]["historical_author_metadata"], 0)
+        self.assertNotIn(EMAIL, raw)
         self.write("d.txt", "four\n")
         self.commit(f"fix: squash with leaked trailer (#4)\n\nCo-authored-by: Jane <{EMAIL}>", env=gh_env)
         code, report, raw = self.gate("--history")
-        self.assertEqual((code, self.rules(report)), (1, {"email_address"}))
+        self.assertEqual((code, self.rules(report)), (1, {"commit_email", "email_address"}))
         self.assertNotIn(EMAIL, raw)
 
     def test_non_github_committer_still_flags_author_email(self):
@@ -1112,7 +1115,10 @@ class CheckSkipsTest(MisenTestCase):
         self.assertIn('--allow-reason "visual extras"', workflow)
         self.assertEqual(workflow.count("--max-skips 0"), 2)
         self.assertIn(".[visual]", workflow)
-        self.assertIn("leak_gate.py --all --history --check-png-chunks", workflow)
+        self.assertEqual(workflow.count("leak_gate.py --all --check-png-chunks"), 2)
+        self.assertEqual(workflow.count("leak_gate.py --history --check-png-chunks"), 2)
+        self.assertEqual(workflow.count("ref: ${{ github.event.pull_request.head.sha || github.sha }}"), 2)
+        self.assertEqual(workflow.count("working-directory: history-check"), 2)
         self.assertIn("verify_release.py", workflow)
         self.assertNotIn("claude plugin validate", workflow)
 
