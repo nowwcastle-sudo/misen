@@ -30,9 +30,20 @@ jobs:
       - name: Skip budget
         shell: bash
         run: python scripts/check_skips.py --input unittest.log --max-skips 0 --allow-reason "visual extras"
-      - name: Leak gate
+      - name: Leak gate (merged working tree)
         shell: bash
-        run: python scripts/leak_gate.py --all --history --check-png-chunks
+        run: python scripts/leak_gate.py --all --check-png-chunks
+      - name: Checkout actual commit history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: history-check
+      - name: Leak gate (actual commit history)
+        working-directory: history-check
+        shell: bash
+        run: python scripts/leak_gate.py --history --check-png-chunks
 
   visual:
     name: visual extras (${{ matrix.os }})
@@ -56,9 +67,20 @@ jobs:
       - name: Skip budget
         shell: bash
         run: python scripts/check_skips.py --input unittest.log --max-skips 0
-      - name: Leak gate
+      - name: Leak gate (merged working tree)
         shell: bash
-        run: python scripts/leak_gate.py --all --history --check-png-chunks
+        run: python scripts/leak_gate.py --all --check-png-chunks
       - name: Release verifier
         shell: bash
         run: python scripts/verify_release.py
+      - name: Checkout actual commit history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: history-check
+      - name: Leak gate (actual commit history)
+        working-directory: history-check
+        shell: bash
+        run: python scripts/leak_gate.py --history --check-png-chunks
